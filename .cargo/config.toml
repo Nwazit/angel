@@ -1,0 +1,4 @@
+# ANGEL is standalone: the C runtime is built into the exes, so they run on a clean Windows
+# (Windows Sandbox, a fresh PC) without the Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

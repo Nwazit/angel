@@ -1,0 +1,21 @@
+[package]
+name = "angel-ui"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "angel-ui"
+path = "src/main.rs"
+
+[dependencies]
+angel_core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["glow", "wgpu", "default_fonts"] }
+tray-icon = "0.28"
+image = { version = "0.25", default-features = false, features = ["png"] }
+ab_glyph = "0.2"
+
+[build-dependencies]
+embed-resource = "3"

@@ -1,0 +1,22 @@
+[package]
+name = "angel-engine"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "angel-engine"
+path = "src/main.rs"
+
+[dependencies]
+angel_core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+sha2.workspace = true
+rand.workspace = true
+chrono.workspace = true
+windows.workspace = true
+windows-service = "0.8"
+
+[build-dependencies]
+embed-resource = "3"

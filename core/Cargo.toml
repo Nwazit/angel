@@ -1,0 +1,15 @@
+[package]
+name = "angel_core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hex.workspace = true
+argon2.workspace = true
+rand.workspace = true
+chrono.workspace = true
+windows.workspace = true

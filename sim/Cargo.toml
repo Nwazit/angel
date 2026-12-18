@@ -1,0 +1,11 @@
+[package]
+name = "angel-sim"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "angel-sim"
+path = "src/main.rs"
+
+[dependencies]
+windows.workspace = true

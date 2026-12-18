@@ -1,0 +1,15 @@
+[package]
+name = "angel-setup"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ANGEL-Setup"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+windows = { workspace = true }
+
+[build-dependencies]
+embed-resource = "3"
