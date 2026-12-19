@@ -86,6 +86,7 @@ pub fn run(args: Args) -> Result<(), String> {
                     tab: Tab::Home,
                     detail: None,
                     inspect: None,
+                    dismissed_update: None,
                     inspect_rx: None,
                     alerts: vec![],
                     alerts_rx: None,
@@ -188,6 +189,8 @@ struct Panel {
     no_gate: bool,
     /// the per-watcher deep view, when one is open
     inspect: Option<InspectView>,
+    /// Version the owner dismissed from the top banner (the update stays available, just hidden).
+    dismissed_update: Option<String>,
     inspect_rx: Option<mpsc::Receiver<Result<Response, String>>>,
 }
 
@@ -487,6 +490,7 @@ fn module_look(key: &str) -> (&'static str, Color32) {
         "tokens" => ("\u{E8D7}", Color32::from_rgb(255, 45, 85)),
         "dns_proxy" => ("\u{E774}", Color32::from_rgb(90, 200, 250)),
         "network" => ("\u{E968}", Color32::from_rgb(0, 150, 136)),
+        "updates" => ("\u{E896}", Color32::from_rgb(0, 122, 255)),
         _ => ("\u{E83D}", GRAY),
     }
 }
@@ -713,6 +717,79 @@ impl Panel {
 
     }
 
+    /// A slim strip at the very TOP of the app whenever a newer version exists — the trusted, in-app
+    /// place to update. ANGEL never shows updates as a desktop pop-up (those are what fake-update
+    /// malware imitates): the version, an "Update now" button and the live download all live here.
+    fn update_banner(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(u) = self.status.as_ref().and_then(|r| r.as_ref().ok()).and_then(|s| s.update.clone()) else {
+            return;
+        };
+        use angel_core::proto::UpdatePhase::*;
+        // A dismissed proposal stays hidden until a newer version or a restart: it is a SUGGESTION,
+        // never forced. The app works normally whether you update or not.
+        if matches!(u.phase, Available) && self.dismissed_update.as_deref() == Some(u.latest.as_str()) {
+            return;
+        }
+        let tok = self.token().unwrap_or_else(|| "open".into());
+        let fill = match u.phase {
+            Ready => Color32::from_rgb(236, 249, 240),
+            Failed => Color32::from_rgb(255, 240, 238),
+            _ => Color32::from_rgb(238, 243, 251),
+        };
+        egui::Frame::new().fill(fill).inner_margin(egui::Margin { left: 16, right: 8, top: 0, bottom: 0 }).show(ui, |ui| {
+            // FIXED-height strip (never grows to fill the window): text left, Update + dismiss on the right.
+            let (txt, col) = match u.phase {
+                Available => (format!("ANGEL {} is available", u.latest), INK),
+                Downloading => (format!("Updating… {}%", u.pct), INK),
+                Verifying => ("Checking the update…".to_string(), INK),
+                Ready => (format!("ANGEL {} ready — restarting…", u.latest), GREEN),
+                Failed => ("Couldn't update — tap Retry".to_string(), RED),
+            };
+            let act = match u.phase {
+                Available => Some("Update"),
+                Failed => Some("Retry"),
+                _ => None,
+            };
+            let has_dismiss = matches!(u.phase, Available | Failed);
+            // Reserve a fixed zone on the right for the button + dismiss, so the message can NEVER
+            // collide with them — it simply truncates with an ellipsis if there is no room.
+            let reserved = if has_dismiss { 120.0 } else if act.is_some() { 90.0 } else { 0.0 };
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let label_w = (ui.available_width() - reserved).max(40.0);
+                ui.allocate_ui_with_layout(Vec2::new(label_w, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let lbl = ui.add(egui::Label::new(RichText::new(txt).font(egui::FontId::proportional(15.0)).color(col)).truncate());
+                    if matches!(u.phase, Failed) {
+                        if let Some(e) = u.error.clone() {
+                            lbl.on_hover_text(e);
+                        }
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if has_dismiss {
+                        let x = ui.add_sized([26.0, 26.0], egui::Button::new(RichText::new("×").size(18.0).color(Color32::from_rgb(120, 120, 125))).fill(Color32::TRANSPARENT).corner_radius(6.0)).on_hover_text("Not now");
+                        if x.clicked() {
+                            self.dismissed_update = Some(u.latest.clone());
+                        }
+                    }
+                    if let Some(label) = act {
+                        let b = ui.add_sized([78.0, 30.0], egui::Button::new(RichText::new(label).font(bold(14.0)).color(Color32::WHITE)).fill(BLUE).corner_radius(8.0));
+                        if b.clicked() && self.busy.is_none() {
+                            self.send(Job::Set, Request::StartInstall { token: tok.clone() }, ctx);
+                        }
+                    }
+                });
+            });
+            if matches!(u.phase, Downloading | Verifying) {
+                let frac = if matches!(u.phase, Verifying) { 1.0 } else { (u.pct as f32 / 100.0).clamp(0.0, 1.0) };
+                let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.0), Sense::hover());
+                ui.painter().rect_filled(r, 1.5, Color32::from_rgb(206, 222, 247));
+                let mut fr = r;
+                fr.set_width(r.width() * frac);
+                ui.painter().rect_filled(fr, 1.5, BLUE);
+            }
+        });
+    }
+
     fn settings_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, tok: String) {
         let st = match &self.status {
             Some(Ok(s)) => Some(s.clone()),
@@ -756,6 +833,37 @@ impl Panel {
                 _ => "Balanced: checks run just below your programs, so they never slow you down. Recommended.",
             },
         );
+
+        caption(ui, "SOFTWARE UPDATE");
+        let up = st.as_ref().and_then(|s| s.update.clone());
+        let checking = st.as_ref().map(|s| s.checking).unwrap_or(false);
+        let checked = st.as_ref().and_then(|s| s.checked_secs);
+        let ver = st.as_ref().map(|s| s.version.clone()).unwrap_or_default();
+        group(ui, |ui| {
+            value_row(ui, "This ANGEL", &format!("v{ver}"), GRAY);
+            sep(ui, 16.0);
+            if link_row(ui, if checking { "Checking…" } else { "Check for update" }, BLUE, false).clicked() && self.busy.is_none() && !checking {
+                self.send(Job::Set, Request::CheckUpdate { token: tok.clone() }, ctx);
+            }
+            let (msg, col) = if checking {
+                ("Looking for a newer version…".to_string(), GRAY)
+            } else if let Some(u) = &up {
+                (format!("ANGEL {} is available — use the bar at the top to install.", u.latest), BLUE)
+            } else if checked.is_some() {
+                (format!("You're on the latest version (v{ver})."), GREEN)
+            } else {
+                (String::new(), GRAY)
+            };
+            if !msg.is_empty() {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(msg).size(13.0).color(col));
+                });
+                ui.add_space(8.0);
+            }
+        });
+        footnote(ui, "ANGEL only tells you about updates — it never installs them by itself. You press Update now.");
 
         caption(ui, "TOOLS");
         group(ui, |ui| {
@@ -814,7 +922,16 @@ impl eframe::App for Panel {
             }
         }
         self.take_status();
-        if self.last_status.elapsed() > Duration::from_secs(3) && self.busy.is_none() {
+        // while a download/verify is live, poll faster so the progress bar moves smoothly
+        let downloading = self
+            .status
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|s| s.update.as_ref())
+            .map(|u| matches!(u.phase, angel_core::proto::UpdatePhase::Downloading | angel_core::proto::UpdatePhase::Verifying))
+            .unwrap_or(false);
+        let iv = if downloading { Duration::from_millis(400) } else { Duration::from_secs(3) };
+        if self.last_status.elapsed() > iv && self.busy.is_none() {
             self.refresh();
         }
         if !self.no_gate {
@@ -825,7 +942,7 @@ impl eframe::App for Panel {
                 }
             }
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.token.is_some() { 1000 } else { 3000 }));
+        ctx.request_repaint_after(Duration::from_millis(if downloading { 300 } else if self.token.is_some() { 1000 } else { 3000 }));
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG)).show(root, |ui| {
             if !self.styled {
@@ -836,6 +953,9 @@ impl eframe::App for Panel {
                 self.header(ui, ctx);
             } else {
                 self.small_header(ui, ctx);
+            }
+            if tok.is_some() {
+                self.update_banner(ui, ctx);
             }
             if let Some(t) = &tok {
                 self.fetch(t.clone());
@@ -916,6 +1036,7 @@ fn cat_look(a: &Alert) -> (&'static str, Color32) {
         Category::AgentTamper => "\u{EA18}",
         Category::SelfTest => "\u{E73E}",
         Category::SuspiciousFile => "\u{E8A5}",
+        Category::UpdateAvailable => "\u{E896}",
     };
     let c = match a.severity {
         Severity::Critical => Color32::from_rgb(255, 59, 48),
@@ -1006,8 +1127,8 @@ impl Panel {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         // small pages: just the winged ANGEL eye, standing still, centred. No page-name text.
-        let (slot, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.0), Sense::hover());
-        let lr = Rect::from_center_size(slot.center(), Vec2::splat(76.0));
+        let (slot, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.0), Sense::hover());
+        let lr = Rect::from_center_size(slot.center(), Vec2::splat(94.0));
         ui.painter().image(self.eye.id(), lr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     }
 

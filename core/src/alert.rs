@@ -21,6 +21,8 @@ pub enum Category {
     SelfTest,
     /// Found by a scan the owner started.
     SuspiciousFile,
+    /// A newer ANGEL version is available (friendly notice, not an attack).
+    UpdateAvailable,
 }
 
 impl Category {
@@ -40,6 +42,7 @@ impl Category {
             Category::AgentTamper => "ANGEL UNDER ATTACK",
             Category::SelfTest => "TEST ALERT",
             Category::SuspiciousFile => "SUSPICIOUS FILE",
+            Category::UpdateAvailable => "UPDATE AVAILABLE",
         }
     }
 
@@ -57,6 +60,7 @@ impl Category {
             Category::TokenTheft => "tokens",
             Category::DnsProxy => "dns_proxy",
             Category::NetworkCallout => "network",
+            Category::UpdateAvailable => "updates",
             Category::AgentTamper | Category::SelfTest | Category::SuspiciousFile => return None,
         })
     }

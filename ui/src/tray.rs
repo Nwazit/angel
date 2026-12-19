@@ -97,6 +97,11 @@ pub fn run(args: Args) -> Result<(), String> {
                             let mut rd = BufReader::new(f);
                             while let Ok(line) = pipe::read_line(&mut rd, 1 << 20) {
                                 if let Ok(Event::Alert(a)) = serde_json::from_slice::<Event>(&line) {
+                                    // Updates are NOT a desktop pop-up (those are what fake-update malware
+                                    // mimics). They show as a banner inside the app; the engine logs them.
+                                    if a.category == Category::UpdateAvailable {
+                                        continue;
+                                    }
                                     spool::put(&spool_dir, &a);
                                     unsafe { let _ = PostThreadMessageW(main_tid, WM_ALERT, Default::default(), Default::default()); }
                                 }

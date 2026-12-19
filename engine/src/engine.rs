@@ -86,6 +86,14 @@ pub struct Shared {
     pub scan: Mutex<angel_core::proto::ScanState>,
     pub scan_found: Mutex<Vec<Alert>>,
     pub scan_stop: AtomicBool,
+    /// The available update + in-app install progress (shown as a card on Home). None = up to date.
+    pub update: Mutex<Option<angel_core::proto::UpdateInfo>>,
+    /// True while a download is in flight, so a second Install press is ignored.
+    pub installing: AtomicBool,
+    /// True while a manual "Check for update" is running.
+    pub checking: AtomicBool,
+    /// When the last update check finished (for "checked N ago").
+    pub last_check: Mutex<Option<Instant>>,
 }
 
 const QUEUE_MAX: usize = 1000;
@@ -143,6 +151,10 @@ impl Shared {
             scan: Mutex::new(Default::default()),
             scan_found: Mutex::new(vec![]),
             scan_stop: AtomicBool::new(false),
+            update: Mutex::new(None),
+            installing: AtomicBool::new(false),
+            checking: AtomicBool::new(false),
+            last_check: Mutex::new(None),
         });
         if let Some(a) = key_alert {
             sh.emit(a);
@@ -184,7 +196,9 @@ impl Shared {
         let run = self.opts.data.join("running.flag");
         let owner = self.opts.data.join("owner_stop.flag");
         let owner_ok = std::fs::read_to_string(&owner).ok().map(|s| s.trim() == self.owner_flag_value()).unwrap_or(false);
-        if run.exists() && !owner_ok {
+        // In test/no-gate mode (--open) the engine is restarted constantly, so don't raise the
+        // "stopped without your password" attack alert every launch. Real (gated) installs still do.
+        if run.exists() && !owner_ok && !self.opts.open {
             let when = std::fs::read_to_string(&run).unwrap_or_default();
             self.emit(
                 Alert::new(Category::AgentTamper, Severity::Critical, "ANGEL was stopped without your password")
@@ -288,7 +302,7 @@ impl Shared {
         let cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
         let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         Status {
-            version: angel_core::VERSION.into(),
+            version: crate::detectors::updates::current_version(self),
             uptime_secs: self.started.elapsed().as_secs(),
             alerts_total: self.chain.lock().unwrap_or_else(|e| e.into_inner()).seq(),
             ui_connected: self.ui_connected.load(Ordering::Relaxed),
@@ -310,6 +324,9 @@ impl Shared {
             scan: Some(self.scan.lock().unwrap_or_else(|e| e.into_inner()).clone()).filter(|s| !s.started.is_empty()),
             mem_mb: own_memory_mb(),
             cpu_secs: own_cpu_secs(),
+            update: self.update.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            checking: self.checking.load(Ordering::Relaxed),
+            checked_secs: self.last_check.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_secs()),
         }
     }
 
@@ -465,6 +482,20 @@ impl Shared {
                     return Response::NeedAuth;
                 }
                 Response::Inspection(crate::inspect::build(self, &topic))
+            }
+            Request::StartInstall { token } => {
+                if !self.token_ok(&token) {
+                    return Response::NeedAuth;
+                }
+                crate::detectors::updates::start_install(self);
+                Response::Ok
+            }
+            Request::CheckUpdate { token } => {
+                if !self.token_ok(&token) {
+                    return Response::NeedAuth;
+                }
+                crate::detectors::updates::check_now(self);
+                Response::Ok
             }
             Request::TestAlert { token } => {
                 if !self.token_ok(&token) {

@@ -28,6 +28,7 @@ pub fn base_interval(key: &str) -> Option<Duration> {
         "extensions" => Some(Duration::from_secs(20)),
         "dns_proxy" => Some(Duration::from_secs(5)),
         "network" => Some(Duration::from_secs(3)),
+        "updates" => Some(Duration::from_secs(30)),      // check for a newer ANGEL (test pace; real is slower)
         _ => None,                                       // silent_exec: live kernel events
     }
 }
@@ -71,6 +72,10 @@ impl Ctx {
             s.emit(a);
         }
     }
+    /// The engine's shared state, when it is still alive (used by the update checker).
+    pub fn shared(&self) -> Option<std::sync::Arc<crate::engine::Shared>> {
+        self.shared.upgrade()
+    }
     /// ANGEL's locked data folder (detectors keep small memory files here).
     pub fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.shared.upgrade().map(|s| s.opts.data.clone())
@@ -110,6 +115,7 @@ fn registry() -> HashMap<&'static str, RunFn> {
     m.insert("tokens", crate::detectors::stores::run_tokens);
     m.insert("dns_proxy", crate::detectors::dns::run);
     m.insert("network", crate::detectors::netwatch::run);
+    m.insert("updates", crate::detectors::updates::run);
     // the clipboard lives in the user's session: the tray app watches it and reports here
     // (Request::Report); this thread only keeps the switch alive
     m.insert("clipboard", crate::detectors::idle);

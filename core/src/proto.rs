@@ -31,6 +31,11 @@ pub enum Request {
     /// A live deep view of one watcher's whole domain (ports, remote desktop, tokens, wallets, dns…).
     /// Read-only: it gathers and returns a table, it never blocks or changes anything.
     Inspect { token: String, topic: String },
+    /// Start downloading + verifying the available update, reporting progress in Status.update.
+    /// Notify-only still: it fetches and checks the package, it never silently swaps the running app.
+    StartInstall { token: String },
+    /// Check the version feed right now (the "Check for update" button).
+    CheckUpdate { token: String },
     /// Owner stop (the only way to stop ANGEL without it being reported as an attack).
     /// `uninstall` = also remove the service, the watchdog and the locks.
     /// Needs the recovery key as well as a password session: a stolen password alone cannot kill ANGEL.
@@ -81,6 +86,57 @@ pub struct Status {
     /// the current or last scan
     #[serde(default)]
     pub scan: Option<ScanState>,
+    /// A newer version + the in-app install progress. None = up to date / not checked yet.
+    #[serde(default)]
+    pub update: Option<UpdateInfo>,
+    /// True while a manual "Check for update" is running.
+    #[serde(default)]
+    pub checking: bool,
+    /// Seconds since the last update check finished (None = never checked this run).
+    #[serde(default)]
+    pub checked_secs: Option<u64>,
+}
+
+/// Where the in-app update is in its life: shown as a card on the Home screen.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub enum UpdatePhase {
+    /// A newer version exists; the owner has not pressed Install yet.
+    #[default]
+    Available,
+    /// Downloading the package.
+    Downloading,
+    /// Checking the package's SHA-256.
+    Verifying,
+    /// Downloaded + verified; restart ANGEL to finish applying it.
+    Ready,
+    /// Something went wrong (offline, bad checksum): see `error`.
+    Failed,
+}
+
+/// A newer ANGEL and the state of installing it, carried in Status so the panel can draw the card.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct UpdateInfo {
+    pub current: String,
+    pub latest: String,
+    pub notes: String,
+    /// Human release page (the "what's new" link).
+    pub url: String,
+    /// Direct download for the package. Empty = notify-only (no in-app Install button).
+    #[serde(default)]
+    pub download: String,
+    /// Expected SHA-256 of the package (empty = skip the check).
+    #[serde(default)]
+    pub sha256: String,
+    /// Package size in bytes, if the feed gave one (for the progress bar).
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub phase: UpdatePhase,
+    /// 0..=100 while downloading.
+    #[serde(default)]
+    pub pct: u8,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

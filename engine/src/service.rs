@@ -192,6 +192,54 @@ fn add_pending(a: Alert) {
     }
 }
 
+// ---------------------------------------------------------------- update (installed service)
+
+/// Apply a verified update when ANGEL is the installed Windows service, then restart it — no PowerShell
+/// relauncher (that is only the console/test path). Because the service runs as SYSTEM it owns the
+/// install folder, so it swaps its own binaries in place (a running .exe can be renamed but not
+/// overwritten, the same trick the installer uses), stops the old UI so the guardian brings up the new
+/// one, marks a clean stop so the restart is NOT mistaken for tampering, then exits non-zero. The
+/// Service Control Manager's failure-action (Restart) brings the NEW engine straight back up, with the
+/// watchdog task as a one-minute backup. Returns only on failure (on success the process has exited).
+pub fn apply_update_and_restart(sh: &Shared, zip: &Path) -> Result<(), String> {
+    let inst = install_dir();
+    let stage = data_dir().join("update-stage");
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage).map_err(|e| format!("stage folder: {e}"))?;
+    // Windows ships bsdtar at System32\tar.exe, which extracts a .zip with no extra tools or PowerShell.
+    // Use its full path: a GNU tar earlier on PATH (e.g. Git's) cannot read a zip.
+    let tar = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\tar.exe");
+    run_quiet(&tar.to_string_lossy(), &["-xf", &zip.to_string_lossy(), "-C", &stage.to_string_lossy()])?;
+    for f in ["angel-engine.exe", "angel-ui.exe"] {
+        let newf = stage.join(f);
+        if !newf.exists() {
+            return Err(format!("update package is missing {f}"));
+        }
+        let dst = inst.join(f);
+        let old = inst.join(format!("{f}.old-{}", std::process::id()));
+        let _ = std::fs::remove_file(&old);
+        if dst.exists() {
+            // the running engine/UI exe is locked against overwrite but may be renamed aside
+            std::fs::rename(&dst, &old).map_err(|e| format!("set aside {f}: {e}"))?;
+        }
+        if std::fs::rename(&newf, &dst).is_err() {
+            std::fs::copy(&newf, &dst).map_err(|e| format!("install {f}: {e}"))?;
+        }
+    }
+    // new files take the install folder's locked-down rights (SYSTEM full, others read+run)
+    let inside = format!("{}\\*", inst.to_string_lossy().trim_end_matches('\\'));
+    let _ = run_quiet("icacls.exe", &[&inside, "/reset", "/T", "/Q"]);
+    let _ = std::fs::remove_dir_all(&stage);
+    // stop the old UI so the guardian in the restarted engine launches the NEW tray in the user session
+    let _ = run_quiet("taskkill.exe", &["/F", "/IM", "angel-ui.exe"]);
+    // Mark a clean stop: this removes running.flag, so the restarted engine does NOT raise the
+    // "stopped without your password" tamper alert for what is really our own planned restart.
+    sh.mark_clean_exit(false);
+    // Non-zero exit -> SCM failure-action restarts the service, now running the NEW angel-engine.exe.
+    std::thread::sleep(Duration::from_millis(400));
+    std::process::exit(1);
+}
+
 // ---------------------------------------------------------------- install / uninstall
 
 /// windows-service error with the step name and the real Windows error underneath (e.g. code 1053).
@@ -345,6 +393,10 @@ const UNINSTALL_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uni
 fn start_menu_dir() -> PathBuf {
     PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join(r"Microsoft\Windows\Start Menu\Programs\ANGEL")
 }
+/// All-users desktop (so the ANGEL shortcut shows for whoever signs in).
+fn public_desktop() -> PathBuf {
+    PathBuf::from(std::env::var("PUBLIC").unwrap_or_else(|_| r"C:\Users\Public".into())).join("Desktop")
+}
 
 /// Start menu shortcuts (all users) and the entry in Settings > Apps > Installed apps.
 fn add_to_windows(inst: &Path) {
@@ -352,12 +404,15 @@ fn add_to_windows(inst: &Path) {
     let eng = inst.join("angel-engine.exe");
     let sm = start_menu_dir();
     let _ = std::fs::create_dir_all(&sm);
+    let desk = public_desktop();
     let ps = format!(
         "$w=New-Object -ComObject WScript.Shell;\
          $s=$w.CreateShortcut('{a}');$s.TargetPath='{ui}';$s.Arguments='panel';$s.IconLocation='{ui},0';$s.Description='ANGEL settings';$s.Save();\
+         $s=$w.CreateShortcut('{c}');$s.TargetPath='{ui}';$s.Arguments='panel';$s.IconLocation='{ui},0';$s.Description='ANGEL settings';$s.Save();\
          $s=$w.CreateShortcut('{b}');$s.TargetPath='{eng}';$s.Arguments='uninstall --pause';$s.IconLocation='{ui},0';$s.Description='Remove ANGEL (password + recovery key)';$s.Save()",
         a = sm.join("ANGEL.lnk").display(),
         b = sm.join("Remove ANGEL.lnk").display(),
+        c = desk.join("ANGEL.lnk").display(),
         ui = ui.display(),
         eng = eng.display()
     );
@@ -381,6 +436,7 @@ fn add_to_windows(inst: &Path) {
 
 fn remove_from_windows() {
     let _ = std::fs::remove_dir_all(start_menu_dir());
+    let _ = std::fs::remove_file(public_desktop().join("ANGEL.lnk"));
     let _ = run_quiet("reg.exe", &["delete", UNINSTALL_KEY, "/f"]);
 }
 

@@ -27,6 +27,7 @@ pub const MODULES: &[(&str, &str, &str)] = &[
     ("tokens", "Token theft", "Discord, Telegram, browser session stores read by a stranger"),
     ("dns_proxy", "DNS / proxy", "Hosts file, DNS, proxy and root-certificate changes"),
     ("network", "Network watch", "Programs phoning out: C2 beacons, backdoor ports, port scans"),
+    ("updates", "Updates", "Checks GitHub for a newer ANGEL and tells you (no auto-install)"),
 ];
 
 pub fn module_known(key: &str) -> bool {

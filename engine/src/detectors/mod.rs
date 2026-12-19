@@ -13,6 +13,7 @@ pub mod reg;
 pub mod remote;
 pub mod silent;
 pub mod stores;
+pub mod updates;
 
 /// Watch-list words (wallet / session file names) are kept scrambled inside the exe: in plain
 /// text, a list of wallet files looks exactly like a stealer's target list to antivirus scanners.
