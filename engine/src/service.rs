@@ -370,9 +370,23 @@ pub fn install(a: InstallArgs) -> Result<(), String> {
             }
         }
     }
-    // owner gate (data folder is still open at this point)
-    let key: [u8; 32] = rand::random();
-    angel_core::write_atomic(&data.join("secret.key"), &key).map_err(|e| e.to_string())?;
+    // Hidden, persistent history store. ANGEL's saved log (alerts + scan findings) is never deleted
+    // on uninstall, so to make it survive a reinstall we must KEEP the existing secret.key — the log
+    // is signed with it and a fresh key would make the old log fail to verify and be set aside. Only
+    // mint a new key on a truly first install (no key on disk). Also hide the data folder from view.
+    let _ = run_quiet("attrib.exe", &["+h", "+s", &data.display().to_string()]);
+    let key: [u8; 32] = match std::fs::read(data.join("secret.key")) {
+        Ok(k) if k.len() == 32 => {
+            let mut a = [0u8; 32];
+            a.copy_from_slice(&k);
+            a // reinstall: reuse the old key so the kept alert/scan log still verifies
+        }
+        _ => {
+            let k: [u8; 32] = rand::random();
+            angel_core::write_atomic(&data.join("secret.key"), &k).map_err(|e| e.to_string())?;
+            k
+        }
+    };
     // Keyless (owner): the password alone controls, stops and removes ANGEL. No recovery key is
     // generated, written or shown.
     Gate::setup(&data.join("auth.json"), &key, &a.password, Policy::default()).map_err(|e| format!("{e:?}"))?;

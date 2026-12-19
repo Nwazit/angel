@@ -267,6 +267,23 @@ mod tests {
     }
 
     #[test]
+    fn reinstall_keeps_history_only_with_the_same_key() {
+        // The installed-app reinstall path: the log is kept, and ANGEL reuses the old secret.key.
+        let d = tmp("reinstall");
+        fill(&d, 7);
+        // reinstall with the SAME key -> the 7 saved alerts verify and the chain just continues.
+        let (c, f, kept) = Chain::open(&d, KEY).unwrap();
+        assert!(f.is_empty() && kept.is_none(), "same key must keep the history");
+        assert_eq!(c.seq(), 7);
+        assert_eq!(super::Chain::open(&d, KEY).unwrap().0.path().file_name().unwrap(), "alerts.log");
+        // a DIFFERENT key (the old bug: mint a fresh key each install) fails to verify and the log is
+        // set aside as TAMPERED evidence -> the history disappears from the app. This is what we fixed.
+        let other = b"ffffffffffffffffffffffffffffffff";
+        let (_c2, f2, kept2) = Chain::open(&d, other).unwrap();
+        assert!(!f2.is_empty() && kept2.is_some(), "a new key loses the history");
+    }
+
+    #[test]
     fn edited_line_is_caught() {
         let d = tmp("edit");
         fill(&d, 4);
