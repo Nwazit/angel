@@ -80,6 +80,10 @@ fn service_main(_args: Vec<OsString>) {
 
 fn run_service() -> Result<(), String> {
     let sh = Shared::new(service_opts()).map_err(|e| e.to_string())?;
+    // Keep the data folder (the hidden history store) out of sight on EVERY start. The swap-in-place
+    // auto-update doesn't re-run the installer, so the running service (SYSTEM owns the folder) hides
+    // it itself — an existing install becomes hidden on its next restart, no reinstall needed.
+    let _ = run_quiet("attrib.exe", &["+h", "+s", &data_dir().display().to_string()]);
     let sh_h = sh.clone();
     let handler = move |c| match c {
         ServiceControl::Shutdown | ServiceControl::Preshutdown => {

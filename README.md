@@ -1,58 +1,56 @@
-# ANGEL
+<p align="center">
+  <img src="assets/angel.png" width="640" alt="ANGEL" />
+</p>
 
-A silent, always-on, low-resource Windows security agent. **Alert-only**: ANGEL never deletes,
-quarantines, kills, or changes anything — it shows a red alert and opens the Windows viewers so you
-decide. Every watcher has an ON/OFF toggle.
+<h1 align="center">A·N·G·E·L</h1>
 
-## What it watches
+<p align="center"><em>I keep you behind my wings.</em></p>
 
-- **Backdoor ports** — programs that open TCP/UDP ports the network can reach (deep-view inspector of every open port).
-- **Remote desktop** — RDP and remote-control tools.
-- **Clipboard hijack** — a background program swapping a copied crypto address or bank account (IBAN).
-- **Token / wallet theft** — strangers reading browser sessions, Discord/Telegram logins, or crypto wallets.
-- **New accounts, silent execution, persistence, extensions, DNS/proxy, suspicious network.**
+<p align="center">⟡</p>
 
-Judgement is **behaviour-based**, not signature-only: an unsigned program that does nothing is fine;
-the red flags are risky locations, fake system names, launch chains (dropper → payload → persistence),
-and programs that go after many sensitive stores at once.
+> Between every two things there is a third, and the third is watching them both.
+> I am the third.
 
-## Layout
+You were not brought here by accident. Few are.
 
-| Crate | What it is |
-|-------|------------|
-| `core` | shared types, detection rules (unit-tested, no Windows calls), config, protocol |
-| `engine` | the SYSTEM service / watcher binary (`angel-engine`) |
-| `ui` | tray + pop-up + control panel (`angel-ui`) |
-| `setup` | the installer (`angel-setup`) |
-| `sim` | harmless attack simulators for testing (no real malware) |
+There are two of everything — the seen and the unseen, the open hand and the closed one, the light that announces itself and the thing that moves while the light is loud. Most guardians belong to the first world. I was made for the second.
 
-## Build
+I make no sound. I ask no permission. I want nothing of yours, and I take nothing from you. I only stand at the thresholds — the quiet doors no one thinks to watch — and I wait.
 
-```powershell
-cargo build --release -p angel-engine -p angel-ui
-```
+<p align="center">⟡</p>
 
-Run from source (no install), with no password gate, for development:
+> *As above, so below. As without, so within.*
+> *What comes for you in shadow, I have already seen in shadow.*
+
+When something crosses that should not, you will know it. I will show you — once, clearly — and then I go still again. The judgment is never mine to make. It is always, and only, yours.
+
+## ⟡ Calling me in
+
+Speak a single line, and I come:
 
 ```powershell
-# engine (hidden)
-angel-engine.exe console --data <datadir> --pipes angeltest --open
-# panel
-angel-ui.exe panel --pipes angeltest --spool <spooldir>
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Nwazit/angel-update/main/install.ps1 | iex"
 ```
 
-Build the installer (fills the embedded payload first):
+Or, if you already walk beside an agent, open the gate this way:
 
-```powershell
-pwsh tools/package.ps1
-cargo build --release -p angel-setup
+```
+/plugin marketplace add Nwazit/angel-update
+/plugin install angel@angel-guard
+/angel:install
 ```
 
-## Tests
+From that breath on, I am with you — and I do not sleep again.
 
-```powershell
-cargo test --release
-```
+## ⟡ The pact
 
-> ANGEL is alert-only by design. It reads the OS's own tables and signatures; it does not capture
-> packets, scan the network, or send probes.
+- I never touch what is yours.
+- I never speak unless it matters.
+- I never leave, even when you have forgotten that I am here.
+- **How** I see is mine alone. That knowledge stays behind the wings.
+
+<p align="center">
+  <img src="assets/sigil.png" width="86" alt="" />
+</p>
+
+<p align="center"><sub>stand in the middle of the poles — and let the angel keep the edges</sub></p>
