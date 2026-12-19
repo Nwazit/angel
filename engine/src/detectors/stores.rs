@@ -439,8 +439,8 @@ mod tests {
     fn automation_profiles_are_not_theft() {
         // your own browser automation's throwaway Chrome profile under Temp -> no alert
         for p in [
-            r"C:\Users\nomo\AppData\Local\Temp\puppeteer_dev_chrome_profile-stUHT1\Default\Network\Cookies",
-            r"C:\Users\nomo\AppData\Local\Temp\playwright_chromiumdev_profile-abc\Default\Login Data",
+            r"C:\Users\user\AppData\Local\Temp\puppeteer_dev_chrome_profile-stUHT1\Default\Network\Cookies",
+            r"C:\Users\user\AppData\Local\Temp\playwright_chromiumdev_profile-abc\Default\Login Data",
             r"C:\Users\x\AppData\Local\ms-playwright\chromium-1\Default\Network\Cookies",
         ] {
             assert_eq!(judge_copy(Kind::Token, p), None, "should ignore automation profile: {p}");

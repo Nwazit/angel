@@ -502,8 +502,8 @@ mod tests {
     fn ports_and_locations() {
         assert!(backdoor_port(4444).is_some());
         assert!(backdoor_port(443).is_none());
-        assert!(risky_location(r"C:\Users\nomo\AppData\Roaming\Microsoft\svchost32.exe").is_some());
-        assert!(risky_location(r"C:\Users\nomo\Downloads\tool.exe").is_some());
+        assert!(risky_location(r"C:\Users\user\AppData\Roaming\Microsoft\svchost32.exe").is_some());
+        assert!(risky_location(r"C:\Users\user\Downloads\tool.exe").is_some());
         assert!(risky_location(r"C:\Program Files\Mozilla Firefox\firefox.exe").is_none());
         assert!(risky_location(r"C:\Windows\System32\svchost.exe").is_none());
         assert!(protected_location(r"C:\Windows\System32\svchost.exe"));
