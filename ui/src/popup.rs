@@ -1,8 +1,8 @@
 //! The alert, as a floating transparent PNG: NO window, NO border, NO background. Only the glowing CRT
 //! warning writing (owner's reference) is drawn straight onto the desktop with per-pixel alpha
 //! (a Windows "layered" window); black = fully see-through. It glitches ~12 times a second.
-//! Hold [ DISMISS ] for 2 s to clear an alert (a quick click does nothing, so none is lost by accident);
-//! right-click on the writing = copy the file path.
+//! Click [ DISMISS ] to clear this one alert; hold it for 2 s to clear every waiting alert at once.
+//! Right-click on the writing = copy the file path.
 //! Never takes the keyboard focus. Every alert is also saved as a transparent PNG (spool\png\<seq>.png).
 
 use crate::crt::{self, Base, Fonts, Rng, View};
@@ -29,7 +29,7 @@ const FAST_MS: u32 = 16;
 const INTRO_MS: u128 = 320;
 const OUTRO_MS: u128 = 170;
 const BURST_MS: u128 = 200; // a new alert arriving while one is open
-const HOLD_MS: u128 = 2000; // hold [ DISMISS ] this long to dismiss the alert (a quick tap does nothing)
+const HOLD_MS: u128 = 2000; // hold [ DISMISS ] this long to clear EVERY alert at once (a quick click clears just one)
 /// whole alert size (owner: smaller); 1.0 = the reference size
 const SIZE: f32 = 0.8;
 
@@ -69,7 +69,7 @@ struct State {
     y: i32,
     ticks: u32,
     copied: Option<Instant>,
-    /// set while the left button is held down on [ DISMISS ]; after 2 s this alert is dismissed
+    /// set while the left button is held down on [ DISMISS ]; after 2 s every alert is cleared at once
     hold: Option<Instant>,
     /// when the entrance (or a new-alert burst) started, and how long it lasts
     born: (Instant, u128),
@@ -329,24 +329,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ST.with(|st| {
                 if let Some(s) = st.borrow_mut().as_mut() {
                     s.ticks += 1;
-                    // held [ DISMISS ] the full 2 s: dismiss THIS alert (a quick tap does nothing, so an
-                    // alert is only ever cleared on purpose). The next waiting alert then glitches in.
+                    // held [ DISMISS ] the full 2 s: clear EVERY waiting alert at once, then glitch out
                     if s.hold.map(|h| h.elapsed().as_millis() >= HOLD_MS).unwrap_or(false) {
-                        if s.idx < s.items.len() {
-                            let (p, _) = s.items.remove(s.idx);
+                        for (p, _) in s.items.drain(..) {
                             spool::dismiss(&p);
-                        }
-                        if s.idx >= s.items.len() {
-                            s.idx = s.items.len().saturating_sub(1);
                         }
                         s.hold = None;
                         unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture(); }
-                        if s.items.is_empty() {
-                            s.leaving.get_or_insert_with(Instant::now);
-                        } else {
-                            s.born = (Instant::now(), BURST_MS); // glitch the next one in
-                        }
-                        s.dirty = true;
+                        s.leaving.get_or_insert_with(Instant::now);
                         unsafe { SetTimer(Some(hwnd), 1, FAST_MS, None) };
                     }
                     let animating = s.leaving.is_some() || s.hold.is_some() || s.born.0.elapsed().as_millis() < s.born.1;
@@ -391,7 +381,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (mx, my) = ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32);
             let hit = ST.with(|st| st.borrow().as_ref().and_then(|s| s.base.as_ref()).and_then(|b| b.hits.iter().find(|(_, r)| mx >= r[0] && mx <= r[2] && my >= r[1] && my <= r[3]).map(|h| h.0)));
             match hit {
-                // press-and-hold [ DISMISS ] for 2 s to dismiss this alert (glitch builds as you hold)
+                // press-and-hold [ DISMISS ] for 2 s to clear every alert at once (glitch builds as you hold)
                 Some(crt::Hit::Dismiss) => ST.with(|st| {
                     if let Some(s) = st.borrow_mut().as_mut() {
                         s.hold = Some(Instant::now());
@@ -449,9 +439,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ST.with(|st| {
                 if let Some(s) = st.borrow_mut().as_mut() {
                     if s.hold.take().is_some() {
-                        // let go before the 2 s were up: nothing is dismissed, the glitch snaps back to calm
+                        // released before the 2 s were up: a quick click dismisses just this one (below)
                         unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture(); }
-                        s.dirty = true;
+                        s.dirty = true; // snap the glitch back to calm
                     }
                     let hit = s.base.as_ref().and_then(|b| b.hits.iter().find(|(_, r)| mx >= r[0] && mx <= r[2] && my >= r[1] && my <= r[3]).map(|h| h.0));
                     let cur = s.items.get(s.idx).cloned();
@@ -472,7 +462,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 settings = Some(s.args.clone()); // the ANGEL app (scan results)
                             }
                         }
-                        Some(crt::Hit::Dismiss) => {} // dismiss happens only after the full 2 s hold (see WM_TIMER)
+                        Some(crt::Hit::Dismiss) => {
+                            // a quick click clears just THIS alert (hold 2 s to clear them all - WM_TIMER)
+                            if s.idx < s.items.len() {
+                                let (p, _) = s.items.remove(s.idx);
+                                spool::dismiss(&p);
+                            }
+                            close = s.items.is_empty();
+                        }
                         None => {}
                     }
                     s.dirty = true;
