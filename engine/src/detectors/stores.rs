@@ -323,9 +323,25 @@ pub fn judge_cmd(kind: Kind, image: &str, cmd: &str) -> Option<(&'static str, Se
     Some((first.what, if critical { Severity::Critical } else { Severity::High }))
 }
 
+/// Legit browser automation (Puppeteer, Playwright, headless Chrome) launches a throwaway
+/// Chrome/Chromium profile under Temp, so Chrome itself writes a Cookies / Login Data file in
+/// its NORMAL in-profile spot. That is the tool's own live profile, not a stealer's copied-out
+/// loot, so a store file inside one of these profiles is never a theft.
+const AUTOMATION_PROFILES: &[&str] = &[
+    "puppeteer_dev_chrome_profile",
+    "playwright",
+    "chromiumdev_profile",
+    "chrome-headless-shell",
+    "ms-playwright",
+];
+
 /// A new file in a drop zone that is a copy of a store.
 pub fn judge_copy(kind: Kind, path: &str) -> Option<&'static str> {
     let l = path.to_lowercase();
+    // your own browser automation's throwaway profile — not an info-stealer
+    if AUTOMATION_PROFILES.iter().any(|a| l.contains(a)) {
+        return None;
+    }
     let name = l.rsplit('\\').next().unwrap_or("");
     let names = copy_names(kind);
     let hit = |p: &str| names.iter().any(|n| n == p);
@@ -418,6 +434,22 @@ pub fn run_tokens(ctx: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automation_profiles_are_not_theft() {
+        // your own browser automation's throwaway Chrome profile under Temp -> no alert
+        for p in [
+            r"C:\Users\nomo\AppData\Local\Temp\puppeteer_dev_chrome_profile-stUHT1\Default\Network\Cookies",
+            r"C:\Users\nomo\AppData\Local\Temp\playwright_chromiumdev_profile-abc\Default\Login Data",
+            r"C:\Users\x\AppData\Local\ms-playwright\chromium-1\Default\Network\Cookies",
+        ] {
+            assert_eq!(judge_copy(Kind::Token, p), None, "should ignore automation profile: {p}");
+        }
+        // a real info-stealer dropping the same file into a loose loot folder -> still an alert
+        assert!(judge_copy(Kind::Token, r"C:\Users\x\AppData\Local\Temp\loot\Network\Cookies").is_some());
+        assert!(judge_copy(Kind::Token, r"C:\Users\Public\exfil\cookies.sqlite").is_some());
+    }
+
     #[test]
     fn judges() {
         assert!(judge_cmd(Kind::Token, r"C:\x\powershell.exe", r#"powershell copy "C:\Users\a\AppData\Local\Google\Chrome\User Data\Default\Login Data" $env:TEMP\x"#).is_some());
