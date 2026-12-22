@@ -230,6 +230,11 @@ fn handle(ctx: &Ctx, seen: &mut Seen, table: &HashMap<u32, Node>, me: &Node, cre
         Some(path) => al.program(&win::program_info(&path), pid),
         None => al.process(name.to_string()).pid(pid),
     };
+    // the kernel told the exact command and starters: keep them, the process may be gone in a moment
+    crate::evidence::of_process(&mut al, &ch, me, cmd);
+    if creator != 0 && creator != ppid {
+        al.add_evidence("False starter", format!("The listed parent is {ppid}, but process {creator} really made it."));
+    }
     ctx.report(al);
 }
 

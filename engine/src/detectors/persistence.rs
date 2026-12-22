@@ -430,7 +430,7 @@ pub fn judge(e: &Entry, changed: bool) -> Option<Alert> {
         d += &format!("Why it matters: {}. ", why.join("; "));
     }
     d += "If you did not install this, something set itself to start again by itself. ANGEL did not remove it.";
-    let mut a = Alert::new(Category::Persistence, sev, headline).detail(d);
+    let mut a = Alert::new(Category::Persistence, sev, headline).detail(d).evidence("Where it is set", format!("{}\n{}", e.place, e.name)).evidence(angel_core::report::COMMAND, e.cmd.clone());
     // where the owner can look at it himself
     a.inspect = match e.kind {
         Kind::Task => Some("tasks".into()),

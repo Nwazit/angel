@@ -479,7 +479,9 @@ pub fn run(ctx: &Ctx, kind: Kind) {
                             Alert::new(cat, sev, format!("{} went after {what}{}", pr.name, repeat_tag(n)))
                                 .detail(format!("'{}' is not the program those files belong to, yet its command line names them: {}", pr.name, cmd.chars().take(400).collect::<String>()))
                                 .path(image)
-                                .pid(*pid),
+                                .process(pr.name.clone())
+                                .pid(*pid)
+                                .evidence(angel_core::report::COMMAND, cmd.clone()),
                         );
                     }
                 }

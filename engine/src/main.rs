@@ -9,6 +9,7 @@
 
 mod detectors;
 mod engine;
+mod evidence;
 mod inspect;
 mod modules;
 mod scan;

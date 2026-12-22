@@ -444,3 +444,26 @@ fn clipboard_reports_obey_the_switch_and_only_clipboard_is_accepted() {
     let next = wait_alert(&rx, 5, |a| a.headline.contains("(clip") || a.category == Category::SelfTest).unwrap();
     assert_eq!(next.category, Category::SelfTest, "OFF clipboard alert must not show");
 }
+
+#[test]
+fn an_alert_keeps_its_whole_evidence() {
+    let e = Eng::new("evidence");
+    let t = e.login();
+    let rx = e.events();
+    let pid = std::process::id();
+    let a = Alert::new(Category::TokenTheft, Severity::High, "evidence test").pid(pid);
+    assert_eq!(e.req(Request::Inject { token: t.clone(), alert: a }), Response::Ok);
+    // the pop-up gets everything at once
+    let got = wait_alert(&rx, 5, |a| a.headline == "evidence test").expect("alert");
+    assert!(got.part("Event tree (who started who)").unwrap().contains("<-- THIS ALERT"));
+    assert!(got.report(&[]).contains("COMMAND EXECUTED"));
+    // lists stay light, the opened alert is whole and is the signed one
+    let Response::Alerts(l) = e.req(Request::History { token: t.clone(), limit: 50 }) else { panic!() };
+    assert!(l.iter().all(|a| a.evidence.is_empty()));
+    let r = e.req(Request::AlertDetail { token: t.clone(), seq: got.seq });
+    assert_eq!(r, Response::Alerts(vec![got]));
+    assert_eq!(e.req(Request::AlertDetail { token: t.clone(), seq: 999_999 }), Response::Alerts(vec![]));
+    // private: only with the owner's session; and the signed log is still intact
+    assert_eq!(e.req(Request::AlertDetail { token: "x".into(), seq: 1 }), Response::NeedAuth);
+    assert!(matches!(e.req(Request::VerifyLog { token: t }), Response::LogReport { problems, .. } if problems.is_empty()));
+}

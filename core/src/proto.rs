@@ -25,6 +25,8 @@ pub enum Request {
     Logout { token: String },
     /// The latest alerts from the signed log (newest first).
     History { token: String, limit: u32 },
+    /// One alert with its whole evidence (lists come without it, they are read every 2 s).
+    AlertDetail { token: String, seq: u64 },
     /// Start a scan now. deep = every file on the fixed drives, signatures checked (heavy).
     Scan { token: String, deep: bool },
     ScanStop { token: String },

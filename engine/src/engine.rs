@@ -146,6 +146,12 @@ fn of_topic(a: &Alert, topic: &str) -> bool {
     }
 }
 
+/// An alert for a list: its evidence is asked for when it is opened.
+fn light(mut a: Alert) -> Alert {
+    a.evidence = vec![];
+    a
+}
+
 impl Shared {
     /// Remember one script start. Plain ones stay in memory only (command lines can hold private
     /// things); the hidden / encoded ones are also kept in a small file.
@@ -311,12 +317,22 @@ impl Shared {
             self.store(Alert::new(Category::AgentTamper, Severity::High, format!("{n} more '{}' alerts were held back (flood)", alert.category.title()))
                 .detail("Something produced a flood of alerts in a few seconds, possibly to bury a real one. Check the log."));
         }
-        self.store(alert);
+        self.store(self.with_evidence(alert));
+    }
+
+    /// Write down the command, the event tree and the connections while the process still runs.
+    fn with_evidence(&self, mut a: Alert) -> Alert {
+        crate::evidence::gather(&mut a, |pid, now| match self.origins.try_lock() {
+            Ok(o) => o.complete(pid, now, angel_core::win::process_started),
+            Err(_) => now,
+        });
+        a
     }
 
     /// Sign a finding into the log without a pop-up (scan results: the owner sees them in the app,
     /// and one summary alert pops up at the end).
     pub fn record_only(&self, alert: Alert) -> Alert {
+        let alert = self.with_evidence(alert);
         let a = match self.chain.lock().unwrap_or_else(|e| e.into_inner()).append(alert.clone()) {
             Ok(a) => a,
             Err(_) => alert,
@@ -340,7 +356,18 @@ impl Shared {
             .filter_map(|v| v.get("alert").cloned().and_then(|a| serde_json::from_value::<Alert>(a).ok()))
             .filter(|a| want(a))
             .take(limit)
+            .map(light)
             .collect()
+    }
+
+    /// One alert of the signed log with its whole evidence.
+    fn alert_detail(&self, seq: u64) -> Option<Alert> {
+        let path = self.chain.lock().unwrap_or_else(|e| e.into_inner()).path().to_path_buf();
+        let bytes = std::fs::read(&path).ok()?;
+        let start = format!("{{\"seq\":{seq},");
+        let line = bytes.split(|b| *b == b'\n').rev().find(|l| l.starts_with(start.as_bytes()))?;
+        let v: serde_json::Value = serde_json::from_slice(line).ok()?;
+        serde_json::from_value(v.get("alert")?.clone()).ok()
     }
 
     fn store(&self, alert: Alert) {
@@ -512,6 +539,12 @@ impl Shared {
                 }
                 Response::Alerts(self.history(limit.clamp(1, 2000) as usize))
             }
+            Request::AlertDetail { token, seq } => {
+                if !self.token_ok(&token) {
+                    return Response::NeedAuth;
+                }
+                Response::Alerts(self.alert_detail(seq).into_iter().collect())
+            }
             Request::Scan { token, deep } => {
                 if !self.token_ok(&token) {
                     return Response::NeedAuth;
@@ -534,7 +567,7 @@ impl Shared {
                 if !self.token_ok(&token) {
                     return Response::NeedAuth;
                 }
-                Response::Alerts(self.scan_found.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                Response::Alerts(self.scan_found.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().map(light).collect())
             }
             Request::Inspect { token, topic } => {
                 if !self.token_ok(&token) {

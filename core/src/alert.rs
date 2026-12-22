@@ -107,6 +107,9 @@ pub struct Alert {
     /// "accounts" | "rdp" | "tasks" | "services" | "reg:HKLM\..." . Only opens a Windows viewer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspect: Option<String>,
+    /// The whole story behind it, written down when it happened: (name, text). See report.rs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] // old log records stay byte-identical
+    pub evidence: Vec<(String, String)>,
 }
 
 impl Alert {
@@ -125,6 +128,7 @@ impl Alert {
             signer: None,
             account: None,
             inspect: None,
+            evidence: vec![],
         }
     }
     pub fn account(mut self, a: impl Into<String>) -> Self {

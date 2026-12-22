@@ -2,7 +2,7 @@
 //! warning writing (owner's reference) is drawn straight onto the desktop with per-pixel alpha
 //! (a Windows "layered" window); black = fully see-through. It glitches ~12 times a second.
 //! Click [ DISMISS ] to clear this one alert; hold it for 2 s to clear every waiting alert at once.
-//! Right-click on the writing = copy the file path.
+//! [ COPY ALL ] or right-click on the writing = copy the whole analysis; [ COPY PATH ] = only the file path.
 //! Never takes the keyboard focus. Every alert is also saved as a transparent PNG (spool\png\<seq>.png).
 
 use crate::crt::{self, Base, Fonts, Rng, View};
@@ -73,7 +73,7 @@ struct State {
     /// shrunk to the small chip; `chip` = its box in the window
     mini: bool,
     chip: [f32; 4],
-    copied: Option<Instant>,
+    copied: Option<(Instant, crt::Hit)>,
     /// set while the left button is held down on [ DISMISS ]; after 2 s every alert is cleared at once
     hold: Option<Instant>,
     /// when the entrance (or a new-alert burst) started, and how long it lasts
@@ -209,7 +209,7 @@ fn paint(hwnd: HWND) {
     ST.with(|st| {
         let mut g = st.borrow_mut();
         let Some(s) = g.as_mut() else { return };
-        let copied = s.copied.map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false);
+        let copied = s.copied.filter(|c| c.0.elapsed() < Duration::from_secs(2)).map(|c| c.1);
         if s.mini && !s.dirty && s.leaving.is_none() {
             return; // the chip stands still
         }
@@ -225,7 +225,7 @@ fn paint(hwnd: HWND) {
             let b = crt::build(&s.fonts, &View { alert, index: s.idx, count: s.items.len(), hover: None, copied, muted: !s.sound }, s.w, s.h, s.s);
             if let Some(a) = alert {
                 let png = s.dir.join("png").join(format!("{:012}.png", a.seq));
-                if a.seq > 0 && !png.exists() && !copied {
+                if a.seq > 0 && !png.exists() && copied.is_none() {
                     crt::save_png(&b, &png, s.s);
                 }
             }
@@ -331,19 +331,49 @@ fn open_viewer(target: &str) {
     }
 }
 
-fn copy_to_clipboard(text: &str) {
-    // clip.exe takes UTF-16 from stdin; nothing else is touched
-    use std::io::Write;
-    use std::os::windows::process::CommandExt;
-    if let Ok(mut c) = std::process::Command::new("clip.exe").creation_flags(0x0800_0000).stdin(std::process::Stdio::piped()).spawn() {
-        if let Some(mut si) = c.stdin.take() {
-            let mut b = vec![0xFF, 0xFE];
-            for u in text.encode_utf16() {
-                b.extend_from_slice(&u.to_le_bytes());
-            }
-            let _ = si.write_all(&b);
+/// Everything about an alert as text: what ANGEL wrote down plus, when the command runs a script file
+/// on this PC, what is in that file now (read with your own rights, never by the service).
+pub fn analysis(a: &Alert) -> String {
+    let mut extra = vec![];
+    if let Some(f) = a.part(angel_core::report::SCRIPT_FILE).filter(|f| f.as_bytes().get(1..3).is_some_and(|b| b == b":\\" || b == b":/")) {
+        use std::io::Read;
+        let mut b = vec![];
+        let text = match std::fs::File::open(f).and_then(|h| h.take(64_000).read_to_end(&mut b)) {
+            // Windows scripts are often saved as UTF-16
+            Ok(_) if b.starts_with(&[0xFF, 0xFE]) => String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+            Ok(_) => String::from_utf8_lossy(&b).into_owned(),
+            Err(_) => "The file is not there any more, or it cannot be read.".into(),
+        };
+        extra.push(("What is in the script file now".to_string(), angel_core::report::cut(text.trim_start_matches('\u{FEFF}'), 30_000)));
+    }
+    // Windows line ends: Notepad and every chat show the lines right
+    a.report(&extra).replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Plain text straight to the Windows clipboard (clip.exe left an invisible mark in front of it).
+pub fn copy_to_clipboard(text: &str) {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    let v: Vec<u16> = text.encode_utf16().filter(|c| *c != 0).chain(Some(0)).collect();
+    unsafe {
+        // another program may hold the clipboard for a moment
+        if !(0..20).any(|_| OpenClipboard(None).is_ok() || { std::thread::sleep(Duration::from_millis(15)); false }) {
+            return;
         }
-        let _ = c.wait();
+        if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, v.len() * 2) {
+            let p = GlobalLock(h) as *mut u16;
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len());
+                let _ = GlobalUnlock(h);
+                let _ = EmptyClipboard();
+                // Windows owns the memory once it took it
+                if SetClipboardData(13, Some(HANDLE(h.0))).is_err() {
+                    let _ = GlobalFree(Some(h));
+                }
+            }
+        }
+        let _ = CloseClipboard();
     }
 }
 
@@ -399,7 +429,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     } else if !animating && s.ticks % 3 == 1 {
                         unsafe { SetTimer(Some(hwnd), 1, FRAME_MS, None) }; // back to the calm glitch speed
                     }
-                    if s.copied.map(|t| t.elapsed() > Duration::from_secs(2) && t.elapsed() < Duration::from_millis(2200)).unwrap_or(false) {
+                    if s.copied.map(|(t, _)| t.elapsed() > Duration::from_secs(2) && t.elapsed() < Duration::from_millis(2500)).unwrap_or(false) {
                         s.dirty = true;
                     }
                 }
@@ -514,7 +544,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         Some(crt::Hit::Next) => s.idx = (s.idx + 1).min(s.items.len().saturating_sub(1)),
                         Some(crt::Hit::Copy) => {
                             copy = cur.and_then(|c| c.1.path);
-                            s.copied = Some(Instant::now());
+                            s.copied = Some((Instant::now(), crt::Hit::Copy));
+                        }
+                        Some(crt::Hit::CopyAll) => {
+                            copy = cur.map(|c| analysis(&c.1));
+                            s.copied = Some((Instant::now(), crt::Hit::CopyAll));
                         }
                         Some(crt::Hit::Open) => open = cur.and_then(|c| c.1.path),
                         Some(crt::Hit::Inspect) => {
@@ -571,12 +605,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            let path = ST.with(|st| st.borrow().as_ref().and_then(|s| s.items.get(s.idx).and_then(|i| i.1.path.clone())));
-            if let Some(p) = path {
+            let text = ST.with(|st| st.borrow().as_ref().and_then(|s| s.items.get(s.idx).map(|i| analysis(&i.1))));
+            if let Some(p) = text {
                 copy_to_clipboard(&p);
                 ST.with(|st| {
                     if let Some(s) = st.borrow_mut().as_mut() {
-                        s.copied = Some(Instant::now());
+                        s.copied = Some((Instant::now(), crt::Hit::CopyAll));
                         s.dirty = true;
                     }
                 });

@@ -46,6 +46,8 @@ pub enum Hit {
     Prev,
     Next,
     Copy,
+    /// the whole analysis as text
+    CopyAll,
     Open,
     Inspect,
     Dismiss,
@@ -287,7 +289,8 @@ pub struct View<'a> {
     pub index: usize,
     pub count: usize,
     pub hover: Option<Hit>,
-    pub copied: bool,
+    /// the copy button that was just pressed
+    pub copied: Option<Hit>,
     /// the alert chime is currently OFF (draw the mute glyph lit)
     pub muted: bool,
 }
@@ -507,16 +510,21 @@ pub fn build(f: &Fonts, v: &View, w: usize, h: usize, s: f32) -> Base {
     let bs = cell(&f.monob, 0.0175 * cw); // a little smaller than the reference (owner)
     let mut btns: Vec<(Hit, String)> = vec![];
     if a.path.is_some() {
-        btns.push((Hit::Copy, if v.copied { "[ COPIED ]".into() } else { "[ COPY PATH ]".into() }));
+        btns.push((Hit::Copy, if v.copied == Some(Hit::Copy) { "[ COPIED ]".into() } else { "[ COPY PATH ]".into() }));
+    }
+    btns.push((Hit::CopyAll, if v.copied == Some(Hit::CopyAll) { "[ COPIED ]".into() } else { "[ COPY ALL ]".into() }));
+    if a.path.is_some() {
         btns.push((Hit::Open, "[ OPEN FOLDER ]".into()));
     }
     if let Some(i) = &a.inspect {
         btns.push((Hit::Inspect, inspect_label(i).into()));
     }
     btns.push((Hit::Dismiss, "[ DISMISS ]".into()));
-    let gap = 18.0 * s; // close together (owner), group centred
     // one centred line; when they do not fit (4 buttons), two centred lines
     let all: Vec<(Hit, String, f32)> = btns.into_iter().map(|(h, t)| { let bw = width(&f.monob, bs, &t); (h, t, bw) }).collect();
+    // close together (owner), group centred; four buttons move a little closer to stay on one line
+    let text_w = all.iter().map(|b| b.2).sum::<f32>();
+    let gap = if text_w + 18.0 * s * (all.len() as f32 - 1.0) <= cw { 18.0 * s } else { 11.0 * s };
     let line_w = |l: &[(Hit, String, f32)]| l.iter().map(|b| b.2).sum::<f32>() + gap * (l.len() as f32 - 1.0);
     let lines: Vec<Vec<(Hit, String, f32)>> = if line_w(&all) <= cw || all.len() < 3 {
         vec![all]

@@ -84,6 +84,9 @@ pub fn run(args: Args) -> Result<(), String> {
                     ctx: cc.egui_ctx.clone(),
                     tab: Tab::Home,
                     detail: None,
+                    full: None,
+                    full_rx: None,
+                    copied_at: None,
                     opened: (0, 0),
                     inspect: None,
                     dismissed_update: None,
@@ -188,6 +191,10 @@ struct Panel {
     tab: Tab,
     /// an alert opened full page (from any list)
     detail: Option<Alert>,
+    /// the same alert with its whole evidence, read from the signed log when it is opened
+    full: Option<Alert>,
+    full_rx: Option<Answer>,
+    copied_at: Option<Instant>,
     /// how many alert / watcher pages were opened: each opening starts at the top
     opened: (u32, u32),
     alerts: Vec<Alert>,
@@ -1311,6 +1318,11 @@ impl Panel {
             }
         };
         pull(&mut self.alerts_rx, &mut self.alerts);
+        let mut one = vec![];
+        pull(&mut self.full_rx, &mut one);
+        if let Some(a) = one.pop() {
+            self.full = Some(a);
+        }
         pull(&mut self.scan_rx, &mut self.scan_res);
         let scanning = matches!(&self.status, Some(Ok(s)) if s.scan.as_ref().is_some_and(|x| x.running));
         let ask = |ctl: &str, req: Request, ctx: &egui::Context| {
@@ -1412,6 +1424,21 @@ impl Panel {
         }
     }
 
+    /// Open an alert's page and ask the engine for its evidence (the lists come without it).
+    fn open_alert(&mut self, a: &Alert) {
+        self.opened.0 += 1;
+        self.detail = Some(a.clone());
+        (self.full, self.full_rx, self.copied_at) = (None, None, None);
+        let Some(token) = self.token().filter(|_| a.seq > 0) else { return };
+        let (tx, rx) = mpsc::channel();
+        let (ctl, c, seq) = (self.ctl.clone(), self.ctx.clone(), a.seq);
+        std::thread::spawn(move || {
+            let _ = tx.send(pipe::request(&ctl, &Request::AlertDetail { token, seq }));
+            c.request_repaint();
+        });
+        self.full_rx = Some(rx);
+    }
+
     /// One alert in a list; clicking opens its page.
     fn alert_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, a: &Alert, last: bool) {
         let (glyph, color) = cat_look(a);
@@ -1437,8 +1464,7 @@ impl Panel {
         ui.painter().text(Pos2::new(r.left() + 56.0, r.top() + 39.0), egui::Align2::LEFT_CENTER, format!("{} · {d} {t}", a.category.title()), egui::FontId::proportional(11.5), GRAY);
         ui.painter().text(Pos2::new(r.right() - 14.0, r.center().y), egui::Align2::RIGHT_CENTER, "›", egui::FontId::proportional(20.0), GRAY2);
         if resp.clicked() {
-            self.opened.0 += 1;
-            self.detail = Some(a.clone());
+            self.open_alert(a);
         }
         if !last {
             sep(ui, 56.0);
@@ -1941,6 +1967,16 @@ impl Panel {
                 }
             });
         });
+        ui.add_space(10.0);
+        let reading = self.full_rx.is_some();
+        let copied = self.copied_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+        let (words, fill) = if copied { ("Copied", GREEN) } else if reading { ("Reading…", GRAY2) } else { ("Copy full analysis", BLUE) };
+        if big_button(ui, words, fill).clicked() && !reading {
+            crate::popup::copy_to_clipboard(&crate::popup::analysis(self.full.as_ref().unwrap_or(a)));
+            self.copied_at = Some(Instant::now());
+            ctx.request_repaint_after(Duration::from_millis(2050));
+        }
+        footnote(ui, "Copies everything: what happened, the full commands, the event tree, the connections and the file facts. Commands can hold passwords: read it before you send it.");
         caption(ui, "WHAT ANGEL SAW");
         group(ui, |ui| {
             let (d, t) = when(&a.time);
@@ -1970,6 +2006,15 @@ impl Panel {
                 }
             }
         });
+        for (k, v) in self.full.iter().flat_map(|f| &f.evidence) {
+            caption(ui, &k.to_uppercase());
+            group(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(angel_core::report::cut(v, 4000)).monospace().size(11.5).color(INK)).wrap());
+                });
+            });
+        }
         caption(ui, "LOOK AT IT YOURSELF");
         group(ui, |ui| {
             let mut any = false;

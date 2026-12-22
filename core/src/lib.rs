@@ -9,6 +9,7 @@ pub mod detect;
 pub mod gate;
 pub mod pipe;
 pub mod proto;
+pub mod report;
 pub mod win;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
