@@ -6,7 +6,7 @@
 //! thread and the pipe only hands out the last finished one (`running` = a newer one is on its way).
 //! A deep scan adds what is too slow for a live page: file hashes, command lines, more places to look.
 
-use crate::detectors::{accounts, cdp, dns, extensions, net, netwatch, persistence, ports, procs, reg, remote, silent, starter, stores};
+use crate::detectors::{accounts, cdp, dns, extensions, net, netwatch, ownprofile, persistence, ports, procs, reg, remote, silent, starter, stores};
 use crate::engine::Shared;
 use angel_core::alert::Severity;
 use angel_core::detect;
@@ -759,7 +759,9 @@ fn doors_page(l: &mut Look) -> String {
     let doors = cdp::open_doors(&net::tcp(true), &ps);
     for (port, pid) in &doors {
         let path = win::process_path(*pid).unwrap_or_default();
-        let r = row("Open doors", 2, format!("{} · port {port}", win::file_name(&path)), "any program here can read your logins", "debug door OPEN");
+        let empty = ownprofile::empty_browser(*pid);
+        let (flag, sub) = if empty { (0, "an app's own empty browser: none of your logins in it") } else { (2, "any program here can read your logins") };
+        let r = row("Open doors", flag, format!("{} · port {port}", win::file_name(&path)), sub, "debug door OPEN");
         let r = l.process(r, *pid, &table);
         let r = if path.is_empty() { r } else { l.file(r, &path) };
         l.add(r);
@@ -768,7 +770,8 @@ fn doors_page(l: &mut Look) -> String {
     for c in net::tcp(false).iter().filter(|c| cdp::is_cdp_client(c, &doors, &ps)) {
         let path = win::process_path(c.pid).unwrap_or_default();
         readers += 1;
-        let r = row("Reading now", 2, win::file_name(&path), format!("connected to port {}", c.rport), "reading the browser's logins");
+        let empty = ownprofile::empty_browser(doors[&c.rport]);
+        let r = row("Reading now", if empty { 0 } else { 2 }, win::file_name(&path), format!("connected to port {}", c.rport), if empty { "driving an empty browser" } else { "reading the browser's logins" });
         let r = l.process(r, c.pid, &table);
         let r = if path.is_empty() { r } else { l.file(r, &path) };
         l.add(r);

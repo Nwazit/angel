@@ -6,7 +6,7 @@
 //!     Documents): stealers copy the locked databases out before they upload them.
 //! Nothing is ever blocked, moved or deleted.
 
-use crate::detectors::{procs, reg};
+use crate::detectors::{ownprofile, procs, reg};
 use crate::modules::Ctx;
 use angel_core::alert::{Alert, Category, Severity};
 use std::collections::{HashMap, HashSet};
@@ -454,6 +454,10 @@ pub fn run(ctx: &Ctx, kind: Kind) {
         for p in watch::wait(&mut dirs, 250) {
             let ps = p.to_string_lossy().to_string();
             if let Some(what) = judge_copy(kind, &ps) {
+                // a genuine browser making its own files in its own Temp profile is not a copy
+                if kind == Kind::Token && ownprofile::made_by_browser(&ps) {
+                    continue;
+                }
                 if let Some(n) = again(&mut hits, &format!("copy|{ps}"), burst) {
                     ctx.report(
                         Alert::new(cat, Severity::Critical, format!("A copy of {what} appeared in a drop folder{}", repeat_tag(n)))

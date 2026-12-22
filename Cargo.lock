@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "angel-engine"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "angel_core",
  "chrono",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "angel-setup"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "embed-resource",
  "flate2",
@@ -114,14 +114,14 @@ dependencies = [
 
 [[package]]
 name = "angel-sim"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "angel-ui"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "ab_glyph",
  "angel_core",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "angel_core"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "argon2",
  "chrono",

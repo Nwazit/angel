@@ -15,6 +15,7 @@
 //! DevTools port is almost always a human or an attacker who asked for `--remote-debugging-port`.
 
 use crate::detectors::net::{self, ESTABLISHED};
+use crate::detectors::ownprofile;
 use crate::detectors::procs;
 use crate::detectors::reg;
 use crate::modules::{Ctx, Seen};
@@ -131,6 +132,11 @@ fn scan(ctx: &Ctx, seen: &mut Seen, thefts: &mut HashMap<String, (u32, Instant)>
     let ports = open_doors(&net::tcp(true), &procs);
     let mut doors: HashMap<u16, (u32, String)> = HashMap::new();
     for (port, pid) in ports {
+        // an app's own empty browser in Temp holds none of the owner's logins: looked at again every
+        // time, so the door counts the moment older login files are found in that profile
+        if ownprofile::empty_browser(pid) {
+            continue;
+        }
         if let Some(path) = win::process_path(pid) {
             doors.insert(port, (pid, path));
         }

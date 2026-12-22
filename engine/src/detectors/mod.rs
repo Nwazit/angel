@@ -7,6 +7,7 @@ pub mod etw;
 pub mod extensions;
 pub mod net;
 pub mod netwatch;
+pub mod ownprofile;
 pub mod persistence;
 pub mod ports;
 pub mod procs;
