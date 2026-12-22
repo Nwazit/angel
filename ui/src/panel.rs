@@ -101,6 +101,7 @@ pub fn run(args: Args) -> Result<(), String> {
                     prefs: crate::prefs::Prefs::load(),
                     waiting: 0,
                     icons: Default::default(),
+                    scroll_y: 0.0,
                     waiting_at: Instant::now() - Duration::from_secs(60),
                 };
                 p.refresh();
@@ -164,6 +165,8 @@ struct Panel {
     waiting_at: Instant,
     /// program pictures already loaded (None = it has none)
     icons: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    /// how far the current page is scrolled (px from top), to freeze a live list while it is read
+    scroll_y: f32,
     ctl: String,
     logo: egui::TextureHandle,
     eye: egui::TextureHandle,
@@ -213,6 +216,8 @@ struct InspectView {
     /// 0 = now, 1 = deep scan, 2 = history
     page: usize,
     now: Option<Inspection>,
+    /// a fresher Now read held back while the user reads / scrolls, applied when it is safe
+    pending_now: Option<Inspection>,
     deep: Option<Inspection>,
     history: Option<Vec<Alert>>,
     error: Option<String>,
@@ -306,6 +311,7 @@ impl Panel {
             topic: topic.into(),
             page: 0,
             now: None,
+            pending_now: None,
             deep: None,
             history: None,
             error: None,
@@ -345,7 +351,11 @@ impl Panel {
     }
 
     fn take_inspect(&mut self) {
+        let scroll_y = self.scroll_y;
         let Some(iv) = &mut self.inspect else { return };
+        // the live Now list is held still while a row is open or the page is scrolled down, so it
+        // cannot reorder under the reader; the newest read is kept in pending_now and applied below.
+        let frozen = iv.page == 0 && (iv.open.is_some() || scroll_y > 6.0);
         for part in 0..3 {
             let Some(rx) = &iv.rx[part] else { continue };
             let res = match rx.try_recv() {
@@ -358,7 +368,12 @@ impl Panel {
                 Ok(Response::Inspection(ins)) => {
                     iv.error = None;
                     if part == 0 {
-                        iv.now = Some(ins);
+                        if frozen && iv.now.is_some() {
+                            iv.pending_now = Some(ins);
+                        } else {
+                            iv.now = Some(ins);
+                            iv.pending_now = None;
+                        }
                     } else {
                         iv.deep = Some(ins);
                     }
@@ -367,6 +382,12 @@ impl Panel {
                 Ok(Response::NeedAuth) => iv.error = Some("Control is locked.".into()),
                 Ok(r) => iv.error = Some(format!("{r:?}")),
                 Err(e) => iv.error = Some(e),
+            }
+        }
+        // once the user stops reading / scrolls back to the top, catch up to the newest read
+        if !frozen {
+            if let Some(p) = iv.pending_now.take() {
+                iv.now = Some(p);
             }
         }
         // keep it fresh: quickly while something is being read, slowly otherwise
@@ -1167,7 +1188,8 @@ impl eframe::App for Panel {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
             let outer = &mut *ui;
             let ui = &mut child;
-            egui::ScrollArea::vertical().id_salt(("page", self.tab as u8, self.detail.is_some().then_some(self.opened.0), self.inspect.is_some().then_some(self.opened.1))).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("page", self.tab as u8, self.detail.is_some().then_some(self.opened.0), self.inspect.is_some().then_some(self.opened.1))).auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
+                self.scroll_y = viewport.min.y; // how far this page is scrolled, to hold a live list still while it is read
                 egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 0, bottom: 18 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     match tok.clone() {
