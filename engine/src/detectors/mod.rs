@@ -1,6 +1,7 @@
 //! The detectors. Each one only LOOKS and reports: nothing is ever stopped, deleted or changed.
 
 pub mod accounts;
+pub mod cdp;
 pub mod dns;
 pub mod etw;
 pub mod extensions;
@@ -12,6 +13,7 @@ pub mod procs;
 pub mod reg;
 pub mod remote;
 pub mod silent;
+pub mod starter;
 pub mod stores;
 pub mod updates;
 

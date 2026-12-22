@@ -25,6 +25,7 @@ pub const MODULES: &[(&str, &str, &str)] = &[
     ("extensions", "Browser extensions", "New or changed browser extensions"),
     ("wallet_files", "Wallet files", "Wallet files read by a stranger program"),
     ("tokens", "Token theft", "Discord, Telegram, browser session stores read by a stranger"),
+    ("browser_debug", "Browser debug port", "A program reading your logins through the browser's open DevTools port"),
     ("dns_proxy", "DNS / proxy", "Hosts file, DNS, proxy and root-certificate changes"),
     ("network", "Network watch", "Programs phoning out: C2 beacons, backdoor ports, port scans"),
     ("updates", "Updates", "Checks GitHub for a newer ANGEL and tells you (no auto-install)"),

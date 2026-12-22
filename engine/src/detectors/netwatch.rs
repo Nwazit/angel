@@ -19,7 +19,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 /// Ports that a normal program almost never dials OUT to, but remote-access trojans do.
-const BAD_PORTS: &[u16] = &[
+pub const BAD_PORTS: &[u16] = &[
     1337, 31337, // "leet" / Back Orifice family
     4444, 4445, // Metasploit / common reverse-shell default
     5555, // Android ADB / several RATs

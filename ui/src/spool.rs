@@ -13,6 +13,11 @@ pub fn put(dir: &Path, a: &Alert) {
     let _ = angel_core::write_atomic(&dir.join(name), &serde_json::to_vec_pretty(a).unwrap_or_default());
 }
 
+/// How many alerts wait to be seen.
+pub fn count(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map(|rd| rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).count()).unwrap_or(0)
+}
+
 /// Waiting alerts, oldest first.
 pub fn list(dir: &Path) -> Vec<(PathBuf, Alert)> {
     let mut v: Vec<(PathBuf, Alert)> = std::fs::read_dir(dir)

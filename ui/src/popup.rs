@@ -68,6 +68,11 @@ struct State {
     x: i32,
     y: i32,
     ticks: u32,
+    /// the alert chime is ON (owner can mute it from the alert itself)
+    sound: bool,
+    /// shrunk to the small chip; `chip` = its box in the window
+    mini: bool,
+    chip: [f32; 4],
     copied: Option<Instant>,
     /// set while the left button is held down on [ DISMISS ]; after 2 s every alert is cleared at once
     hold: Option<Instant>,
@@ -99,7 +104,11 @@ pub fn run(args: Args) -> Result<(), String> {
     if items.is_empty() {
         return Ok(()); // nothing to warn about
     }
-    chime();
+    // minimised = starts as the small chip, silently
+    let prefs = crate::prefs::Prefs::load();
+    if prefs.sound && !prefs.minimized {
+        chime();
+    }
     let fonts = Fonts::load().ok_or("Windows fonts not found")?;
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -162,9 +171,12 @@ pub fn run(args: Args) -> Result<(), String> {
                 x,
                 y,
                 ticks: 0,
+                sound: prefs.sound,
+                mini: prefs.minimized,
+                chip: [0.0; 4],
                 copied: None,
                 hold: None,
-                born: (Instant::now(), INTRO_MS),
+                born: (Instant::now(), if prefs.minimized { 1 } else { INTRO_MS }),
                 leaving: None,
                 mem,
                 bmp,
@@ -198,10 +210,19 @@ fn paint(hwnd: HWND) {
         let mut g = st.borrow_mut();
         let Some(s) = g.as_mut() else { return };
         let copied = s.copied.map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false);
-        if s.dirty || s.base.is_none() {
+        if s.mini && !s.dirty && s.leaving.is_none() {
+            return; // the chip stands still
+        }
+        if s.mini && s.leaving.is_none() {
+            let right = crate::theme::work_area().2 - s.x as f32;
+            let (b, chip) = crt::build_mini(&s.fonts, s.items.len(), right.max(s.w as f32 / 2.0), s.w, s.h, s.s);
+            s.base = Some(b);
+            s.chip = chip;
+            s.dirty = false;
+        } else if s.dirty || s.base.is_none() {
             s.idx = s.idx.min(s.items.len().saturating_sub(1));
             let alert = s.items.get(s.idx).map(|i| &i.1);
-            let b = crt::build(&s.fonts, &View { alert, index: s.idx, count: s.items.len(), hover: None, copied }, s.w, s.h, s.s);
+            let b = crt::build(&s.fonts, &View { alert, index: s.idx, count: s.items.len(), hover: None, copied, muted: !s.sound }, s.w, s.h, s.s);
             if let Some(a) = alert {
                 let png = s.dir.join("png").join(format!("{:012}.png", a.seq));
                 if a.seq > 0 && !png.exists() && !copied {
@@ -212,12 +233,16 @@ fn paint(hwnd: HWND) {
             s.dirty = false;
         }
         let mut px = crt::frame(s.base.as_ref().unwrap(), &mut s.rng, s.s);
+        if s.mini {
+            crt::pill(&mut px, s.w, s.chip);
+        }
         let p = match s.leaving {
             Some(t) => 1.0 - t.elapsed().as_millis() as f32 / OUTRO_MS as f32,
             // holding [ DISMISS ]: the whole alert glitches harder the longer it is held,
             // building to the explode when the time is up (feedback, so it never feels dead)
             None => match s.hold {
                 Some(h) => 1.0 - (h.elapsed().as_millis() as f32 / HOLD_MS as f32).clamp(0.0, 1.0) * 0.9,
+                None if s.mini => 1.0,
                 None => s.born.0.elapsed().as_millis() as f32 / s.born.1 as f32,
             },
         };
@@ -342,12 +367,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let animating = s.leaving.is_some() || s.hold.is_some() || s.born.0.elapsed().as_millis() < s.born.1;
                     // look for new alerts about 4 times a second
                     if !animating && s.ticks % 3 == 0 {
+                        // minimised / opened again from the chip, the tray or the ANGEL app
+                        let p = crate::prefs::Prefs::load();
+                        s.sound = p.sound;
+                        if p.minimized != s.mini {
+                            s.mini = p.minimized;
+                            s.dirty = true;
+                            s.born = (Instant::now(), if s.mini { 1 } else { BURST_MS });
+                            unsafe { SetTimer(Some(hwnd), 1, FAST_MS, None) };
+                        }
                         let fresh = spool::list(&s.dir);
                         if fresh.len() != s.items.len() {
                             if fresh.len() > s.items.len() {
                                 s.idx = fresh.len() - 1; // jump to the new one, with a glitch burst
-                                s.born = (Instant::now(), BURST_MS);
-                                chime();
+                                s.born = (Instant::now(), if s.mini { 1 } else { BURST_MS });
+                                if s.sound && !s.mini {
+                                    chime();
+                                }
                                 unsafe { SetTimer(Some(hwnd), 1, FAST_MS, None) };
                             }
                             s.items = fresh;
@@ -377,6 +413,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize), // never steal focus from what you are doing
         WM_LBUTTONDOWN => {
+            // the chip: a click opens the alerts again, a drag moves it
+            let place = || ST.with(|st| st.borrow().as_ref().map(|s| (s.mini, s.x, s.y)));
+            if let Some((true, x, y)) = place() {
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
+                if place() == Some((true, x, y)) {
+                    let mut p = crate::prefs::Prefs::load();
+                    p.minimized = false;
+                    p.save();
+                }
+                ST.with(|st| if let Some(s) = st.borrow_mut().as_mut() { s.dirty = true; });
+                return LRESULT(0);
+            }
             // grab anywhere that is not a button = drag the alert
             let (mx, my) = ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32);
             let hit = ST.with(|st| st.borrow().as_ref().and_then(|s| s.base.as_ref()).and_then(|b| b.hits.iter().find(|(_, r)| mx >= r[0] && mx <= r[2] && my >= r[1] && my <= r[3]).map(|h| h.0)));
@@ -404,7 +452,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // hand over buttons, move-arrows everywhere else
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
-            let on_button = ST.with(|st| st.borrow().as_ref().and_then(|s| s.base.as_ref().map(|b| (b, s.x, s.y))).map(|(b, x, y)| { let (mx, my) = ((p.x - x) as f32, (p.y - y) as f32); b.hits.iter().any(|(_, r)| mx >= r[0] && mx <= r[2] && my >= r[1] && my <= r[3]) }).unwrap_or(false));
+            let on_button = ST.with(|st| st.borrow().as_ref().and_then(|s| s.base.as_ref().map(|b| (b, s.x, s.y))).map(|(b, x, y)| { let (mx, my) = ((p.x - x) as f32, (p.y - y) as f32); b.hits.iter().any(|(_, r)| mx >= r[0] && mx <= r[2] && my >= r[1] && my <= r[3]) }).unwrap_or(false)) || ST.with(|st| st.borrow().as_ref().is_some_and(|s| s.mini));
             let _ = SetCursor(LoadCursorW(None, if on_button { IDC_HAND } else { IDC_SIZEALL }).ok());
             LRESULT(1)
         }
@@ -447,6 +495,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let cur = s.items.get(s.idx).cloned();
                     match hit {
                         Some(crt::Hit::Settings) => settings = Some(s.args.clone()),
+                        // mute / unmute the chime, saved so every future alert obeys it
+                        Some(crt::Hit::Mute) => {
+                            s.sound = !s.sound;
+                            let mut p = crate::prefs::Prefs::load();
+                            p.sound = s.sound;
+                            p.save();
+                        }
+                        // minimise: shrink to the small chip (WM_TIMER sees the setting). ANGEL keeps
+                        // watching; new alerts only raise the chip's number until it is clicked.
+                        Some(crt::Hit::Minimize) => {
+                            let mut p = crate::prefs::Prefs::load();
+                            p.minimized = true;
+                            p.save();
+                        }
                         Some(crt::Hit::Close) => close = true, // hides; alerts stay waiting
                         Some(crt::Hit::Prev) => s.idx = s.idx.saturating_sub(1),
                         Some(crt::Hit::Next) => s.idx = (s.idx + 1).min(s.items.len().saturating_sub(1)),

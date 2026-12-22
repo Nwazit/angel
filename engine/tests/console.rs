@@ -149,7 +149,7 @@ fn status_is_open_but_everything_else_needs_the_owner() {
     let e = Eng::new("status");
     match e.req(Request::Status) {
         Response::Status(s) => {
-            assert_eq!(s.modules.len(), 11);
+            assert_eq!(s.modules.len(), angel_core::MODULES.len());
             assert!(s.modules.iter().all(|m| m.on));
             assert!(s.gate_ready);
         }
@@ -269,7 +269,7 @@ fn killing_angel_is_reported_but_owner_stop_is_not() {
     let rx = e.events();
     let t = e.login();
     assert_eq!(e.req(Request::TestAlert { token: t }), Response::Ok);
-    let first = wait_alert(&rx, 5, |a| !matches!(a.category, Category::RemoteDesktop | Category::BackdoorPort | Category::Persistence | Category::HiddenAccount | Category::SilentScript)).unwrap();
+    let first = wait_alert(&rx, 5, |a| !matches!(a.category, Category::RemoteDesktop | Category::BackdoorPort | Category::Persistence | Category::HiddenAccount | Category::SilentScript | Category::UpdateAvailable)).unwrap();
     assert_eq!(first.category, Category::SelfTest, "owner stop must not raise the kill alert");
     // a plain-text fake "owner stop" file does not fool it
     e.kill();

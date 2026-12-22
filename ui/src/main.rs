@@ -4,10 +4,12 @@
 //! popup : the red alert window (only lives while it shows something)
 //! panel : the owner control panel (password + recovery key, module switches)
 
+mod appicon;
 mod clipwatch;
 mod crt;
 mod panel;
 mod popup;
+mod prefs;
 mod spool;
 mod theme;
 mod tray;
@@ -54,7 +56,7 @@ pub fn single_instance(tag: &str) -> Option<windows::Win32::Foundation::HANDLE> 
 
 pub fn spawn_self(mode: &str, args: &Args) {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).args([mode, "--pipes", &args.pipes, "--spool", &args.spool.to_string_lossy()]).spawn();
+        let _ = std::process::Command::new(exe).args([mode, "--pipes", &args.pipes, "--spool", &args.spool.to_string_lossy()]).args(args.open.then_some("--open")).spawn();
     }
 }
 

@@ -9,16 +9,25 @@ use std::io::BufReader;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, PostThreadMessageW, TranslateMessage, MSG, WM_APP, WM_QUIT};
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, PostThreadMessageW, SetTimer, TranslateMessage, MSG, WM_APP, WM_QUIT, WM_TIMER};
 
 const WM_ALERT: u32 = WM_APP + 1;
 const WM_STATE: u32 = WM_APP + 2;
 
-fn icon() -> Icon {
-    let img = image::load_from_memory(include_bytes!("../../../assets/logo/star_64.png")).unwrap().to_rgba8();
+/// The star; with a red dot while alerts wait to be seen.
+fn icon(dot: bool) -> Icon {
+    let mut img = image::load_from_memory(include_bytes!("../../../assets/logo/star_64.png")).unwrap().to_rgba8();
+    if dot {
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let d = ((x as f32 - 46.0).powi(2) + (y as f32 - 46.0).powi(2)).sqrt();
+            if d < 16.0 {
+                *p = image::Rgba([255, 45, 45, 255]);
+            }
+        }
+    }
     let (w, h) = img.dimensions();
     Icon::from_rgba(img.into_raw(), w, h).unwrap()
 }
@@ -143,19 +152,25 @@ pub fn run(args: Args) -> Result<(), String> {
     let status = MenuItem::new("ANGEL is starting…", false, None);
     let show = MenuItem::new("Show alerts", true, None);
     let panel = MenuItem::new("⚙  Open ANGEL", true, None); // opens the owner's control panel (password + recovery key)
-    let _ = menu.append_items(&[&status, &PredefinedMenuItem::separator(), &show, &panel]);
+    let p = crate::prefs::Prefs::load();
+    let popups = CheckMenuItem::new("Big pop-ups on screen", true, !p.minimized, None);
+    let sound = CheckMenuItem::new("Alert sound", true, p.sound, None);
+    let _ = menu.append_items(&[&status, &PredefinedMenuItem::separator(), &show, &panel, &PredefinedMenuItem::separator(), &popups, &sound]);
     // Left click on the icon opens the ANGEL app straight away; the menu stays on right-click.
-    let tray = TrayIconBuilder::new().with_tooltip("ANGEL").with_icon(icon()).with_menu(Box::new(menu)).with_menu_on_left_click(false).build().map_err(|e| e.to_string())?;
+    let tray = TrayIconBuilder::new().with_tooltip("ANGEL").with_icon(icon(false)).with_menu(Box::new(menu)).with_menu_on_left_click(false).build().map_err(|e| e.to_string())?;
 
     // clipboard hijack watcher (zero CPU while idle; reports through the engine)
     if let Err(e) = crate::clipwatch::start(&args.pipes, args.spool.clone(), main_tid) {
         spool::put(&args.spool, &Alert::new(Category::AgentTamper, Severity::Medium, "ANGEL could not watch the clipboard").detail(e));
     }
 
-    // alerts that arrived while no UI was running
-    if !spool::list(&args.spool).is_empty() {
+    // alerts that arrived while no UI was running (minimised = the pop-up shows only its small chip)
+    if spool::count(&args.spool) > 0 {
         spawn_self("popup", &args);
     }
+    // every 2 s: how many wait, and the settings changed from the pop-up or the ANGEL app
+    unsafe { SetTimer(None, 0, 2000, None) };
+    let mut last = None;
     let mut msg = MSG::default();
     loop {
         let r = unsafe { GetMessageW(&mut msg, None, 0, 0) };
@@ -164,23 +179,26 @@ pub fn run(args: Args) -> Result<(), String> {
         }
         if msg.hwnd.is_invalid() && msg.message == WM_ALERT {
             spawn_self("popup", &args); // a second pop-up process exits at once if one is open
-        } else if msg.hwnd.is_invalid() && msg.message == WM_STATE {
-            let (txt, tip) = match state.load(Ordering::SeqCst) {
-                1 => ("ANGEL is watching", "ANGEL - watching"),
-                2 => ("ANGEL engine NOT reachable", "ANGEL - engine not reachable"),
-                _ => ("ANGEL is starting…", "ANGEL"),
-            };
-            status.set_text(txt);
-            let _ = tray.set_tooltip(Some(tip));
-        } else {
+        } else if !(msg.hwnd.is_invalid() && (msg.message == WM_STATE || msg.message == WM_TIMER)) {
             unsafe {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
+            let mut p = crate::prefs::Prefs::load();
             if ev.id == show.id() {
+                // open the big alerts again; nothing waiting = the list in the ANGEL app
+                p.minimized = false;
+                p.save();
+                spawn_self(if spool::count(&args.spool) > 0 { "popup" } else { "panel" }, &args);
+            } else if ev.id == popups.id() {
+                p.minimized = !popups.is_checked();
+                p.save();
                 spawn_self("popup", &args);
+            } else if ev.id == sound.id() {
+                p.sound = sound.is_checked();
+                p.save();
             } else if ev.id == panel.id() {
                 spawn_self("panel", &args);
             }
@@ -190,6 +208,25 @@ pub fn run(args: Args) -> Result<(), String> {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
                 spawn_self("panel", &args);
             }
+        }
+        let now = (state.load(Ordering::SeqCst), spool::count(&args.spool), crate::prefs::Prefs::load());
+        if last != Some(now) {
+            let (st, n, p) = now;
+            let txt = match st {
+                1 => "ANGEL is watching",
+                2 => "ANGEL engine NOT reachable",
+                _ => "ANGEL is starting…",
+            };
+            let wait = if n > 0 { format!(" · {n} waiting") } else { String::new() };
+            status.set_text(txt);
+            show.set_text(format!("Show alerts{}", if n > 0 { format!(" ({n} waiting)") } else { String::new() }));
+            popups.set_checked(!p.minimized);
+            sound.set_checked(p.sound);
+            let _ = tray.set_tooltip(Some(&format!("{txt}{wait}")));
+            if last.map(|l: (u32, usize, crate::prefs::Prefs)| l.1 > 0) != Some(n > 0) {
+                let _ = tray.set_icon(Some(icon(n > 0)));
+            }
+            last = Some(now);
         }
     }
     Ok(())

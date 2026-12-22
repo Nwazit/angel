@@ -200,7 +200,7 @@ pub fn request(name: &str, req: &crate::proto::Request) -> Result<crate::proto::
     let mut f = connect(name, 3000).map_err(|e| format!("ANGEL engine not reachable: {e}"))?;
     write_json(&mut f, req).map_err(|e| e.to_string())?;
     let mut rd = std::io::BufReader::new(f);
-    let line = read_line(&mut rd, crate::proto::MAX_LINE).map_err(|e| format!("{e:?}"))?;
+    let line = read_line(&mut rd, crate::proto::MAX_REPLY).map_err(|e| format!("{e:?}"))?;
     serde_json::from_slice(&line).map_err(|e| e.to_string())
 }
 

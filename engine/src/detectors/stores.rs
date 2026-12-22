@@ -172,6 +172,81 @@ fn category(kind: Kind) -> Category {
     }
 }
 
+/// Walk folders with 4 threads: every file goes to `file`, links are not followed, each root goes at
+/// most its number of folders deep. Stops after `limit` or when told to. -> (files seen, finished?)
+pub fn walk(roots: Vec<(PathBuf, u32)>, limit: Duration, stop: impl Fn() -> bool + Sync, now: impl Fn(&str) + Sync, file: impl Fn(&std::fs::DirEntry) + Sync) -> (u64, bool) {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+    let t0 = Instant::now();
+    let work = std::sync::Mutex::new((roots, 0usize)); // folders to read, threads busy with one
+    let (files, all) = (AtomicU64::new(0), AtomicBool::new(true));
+    std::thread::scope(|sc| {
+        for _ in 0..4 {
+            sc.spawn(|| loop {
+                if stop() || t0.elapsed() > limit {
+                    if !work.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty() {
+                        all.store(false, SeqCst);
+                    }
+                    return;
+                }
+                let next = {
+                    let mut w = work.lock().unwrap_or_else(|e| e.into_inner());
+                    let n = w.0.pop();
+                    if n.is_none() && w.1 == 0 {
+                        return;
+                    }
+                    w.1 += usize::from(n.is_some());
+                    n
+                };
+                let Some((dir, depth)) = next else {
+                    std::thread::sleep(Duration::from_millis(3));
+                    continue;
+                };
+                now(&dir.to_string_lossy());
+                let mut more = vec![];
+                for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    let Ok(t) = e.file_type() else { continue };
+                    if t.is_symlink() {
+                        continue;
+                    }
+                    if t.is_dir() {
+                        if depth > 0 {
+                            more.push((e.path(), depth - 1));
+                        }
+                    } else {
+                        files.fetch_add(1, SeqCst);
+                        file(&e);
+                    }
+                }
+                let mut w = work.lock().unwrap_or_else(|e| e.into_inner());
+                w.0.append(&mut more);
+                w.1 -= 1;
+            });
+        }
+    });
+    (files.load(SeqCst), all.load(SeqCst))
+}
+
+/// Deep scan: read the drop zones now and list every copy of a store file: (path, what it is).
+pub fn scan_copies(kind: Kind, limit: Duration, stop: impl Fn() -> bool + Sync, now: impl Fn(&str) + Sync) -> (Vec<(String, &'static str)>, u64, bool) {
+    let found = std::sync::Mutex::new(vec![]);
+    let (files, all) = walk(drop_zones().into_iter().map(|d| (d, 64)).collect(), limit, stop, now, |e| {
+        let p = e.path().to_string_lossy().to_string();
+        if let Some(what) = judge_copy(kind, &p) {
+            found.lock().unwrap_or_else(|e| e.into_inner()).push((p, what));
+        }
+    });
+    let mut found = found.into_inner().unwrap_or_else(|e| e.into_inner());
+    found.sort();
+    (found, files, all)
+}
+
+/// The complete browser profile this file lives in: many apps keep one of their own. A lone copied
+/// file has none.
+pub fn whole_profile(path: &str) -> Option<PathBuf> {
+    let state = crate::hide!(b"local state");
+    std::path::Path::new(path).ancestors().skip(1).take(5).find(|d| d.join(&state).is_file() && d.join("Default").join("Preferences").is_file()).map(|d| d.to_path_buf())
+}
+
 /// Folders stealers stage their loot in.
 fn drop_zones() -> Vec<PathBuf> {
     let mut v = vec![PathBuf::from(r"C:\Users\Public"), PathBuf::from(r"C:\ProgramData"), PathBuf::from(r"C:\Windows\Temp")];

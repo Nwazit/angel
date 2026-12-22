@@ -63,6 +63,78 @@ pub fn signature(path: &str) -> Sig {
     }
 }
 
+/// `signature`, remembered for 10 minutes per file (path + size + date): checks that repeat stay cheap.
+pub fn signature_cached(path: &str) -> Sig {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant, SystemTime};
+    type Key = (String, u64, Option<SystemTime>);
+    static CACHE: Mutex<Option<HashMap<Key, (Instant, Sig)>>> = Mutex::new(None);
+    let m = std::fs::metadata(path).ok();
+    let key: Key = (path.to_ascii_lowercase(), m.as_ref().map(|m| m.len()).unwrap_or(0), m.and_then(|m| m.modified().ok()));
+    {
+        let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((t, s)) = g.get_or_insert_with(HashMap::new).get(&key) {
+            if t.elapsed() < Duration::from_secs(600) {
+                return s.clone();
+            }
+        }
+    }
+    let s = signature(path); // slow part, outside the lock
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let c = g.get_or_insert_with(HashMap::new);
+    if c.len() > 5000 {
+        c.clear();
+    }
+    c.insert(key, (Instant::now(), s.clone()));
+    s
+}
+
+/// The name a program gives itself ("Claude", "Google Chrome"). Only a label: check the signature first.
+pub fn product_name(path: &str) -> Option<String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    let p: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let n = GetFileVersionInfoSizeW(PCWSTR(p.as_ptr()), None);
+        if n == 0 {
+            return None;
+        }
+        let mut b = vec![0u8; n as usize];
+        GetFileVersionInfoW(PCWSTR(p.as_ptr()), None, n, b.as_mut_ptr() as _).ok()?;
+        let (mut v, mut len) = (std::ptr::null_mut(), 0u32);
+        if !VerQueryValueW(b.as_ptr() as _, w!("\\VarFileInfo\\Translation"), &mut v, &mut len).as_bool() || len < 4 {
+            return None;
+        }
+        let lang = std::ptr::read_unaligned(v as *const [u16; 2]);
+        for key in ["FileDescription", "ProductName"] {
+            let q: Vec<u16> = format!("\\StringFileInfo\\{:04x}{:04x}\\{key}", lang[0], lang[1]).encode_utf16().chain(Some(0)).collect();
+            if VerQueryValueW(b.as_ptr() as _, PCWSTR(q.as_ptr()), &mut v, &mut len).as_bool() && len > 1 {
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(v as *const u16, len as usize));
+                let s: String = s.split('\0').next().unwrap_or("").trim().chars().take(40).collect();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// When a process started (Windows file time). Tells a real parent from a reused process ID.
+pub fn process_started(pid: u32) -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetProcessTimes;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let r = GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u);
+        let _ = CloseHandle(h);
+        r.ok()?;
+        Some((c.dwHighDateTime as u64) << 32 | c.dwLowDateTime as u64)
+    }
+}
+
 fn trust_data() -> windows::Win32::Security::WinTrust::WINTRUST_DATA {
     use windows::Win32::Security::WinTrust::*;
     WINTRUST_DATA {

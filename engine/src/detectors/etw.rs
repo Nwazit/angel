@@ -12,6 +12,8 @@ use windows::Win32::System::Diagnostics::Etw::*;
 pub struct Start {
     pub pid: u32,
     pub ppid: u32,
+    /// the process that REALLY made it (a program can lie about its parent, not about this). 0 = unknown
+    pub creator: u32,
     pub image: String,
     pub cmd: String,
 }
@@ -93,7 +95,7 @@ pub fn parse(data: &[u8], ptr: usize, version: u8) -> Option<Start> {
     let image = String::from_utf8_lossy(&data[o..img_end]).to_string();
     o = img_end + 1;
     let words: Vec<u16> = data.get(o..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
-    Some(Start { pid, ppid, image, cmd: String::from_utf16_lossy(&words) })
+    Some(Start { pid, ppid, creator: 0, image, cmd: String::from_utf16_lossy(&words) })
 }
 
 unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
@@ -104,7 +106,8 @@ unsafe extern "system" fn on_event(r: *mut EVENT_RECORD) {
     let tx = &*(r.UserContext as *const Sender<Start>);
     let ptr = if r.EventHeader.Flags as u32 & EVENT_HEADER_FLAG_64_BIT_HEADER != 0 { 8 } else { 4 };
     let data = std::slice::from_raw_parts(r.UserData as *const u8, r.UserDataLength as usize);
-    if let Some(s) = parse(data, ptr, r.EventHeader.EventDescriptor.Version) {
+    if let Some(mut s) = parse(data, ptr, r.EventHeader.EventDescriptor.Version) {
+        s.creator = if r.EventHeader.ProcessId == u32::MAX { 0 } else { r.EventHeader.ProcessId };
         let _ = tx.send(s);
     }
 }
@@ -212,5 +215,6 @@ mod tests {
         assert!(s.image.eq_ignore_ascii_case("cmd.exe"), "{s:?}");
         assert!(s.cmd.contains("angel-etw-probe"), "{s:?}");
         assert_eq!(s.ppid, std::process::id());
+        assert_eq!(s.creator, std::process::id());
     }
 }

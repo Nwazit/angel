@@ -4,6 +4,8 @@ use crate::alert::Alert;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_LINE: usize = 64 * 1024;
+/// What the UI accepts back from the engine (a long history or a full persistence list is over 64 KB).
+pub const MAX_REPLY: usize = 16 * 1024 * 1024;
 
 /// Control pipe: UI -> engine (one request per connection).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -31,6 +33,10 @@ pub enum Request {
     /// A live deep view of one watcher's whole domain (ports, remote desktop, tokens, wallets, dns…).
     /// Read-only: it gathers and returns a table, it never blocks or changes anything.
     Inspect { token: String, topic: String },
+    /// Deep scan of ONE watcher's domain. `start` begins a new one; otherwise the last result / progress.
+    DeepInspect { token: String, topic: String, start: bool },
+    /// The alerts one watcher raised, from the signed log (newest first).
+    TopicHistory { token: String, topic: String, limit: u32 },
     /// Start downloading + verifying the available update, reporting progress in Status.update.
     /// Notify-only still: it fetches and checks the package, it never silently swaps the running app.
     StartInstall { token: String },
@@ -171,20 +177,74 @@ pub enum Response {
 }
 
 /// One row of a watcher's deep view. `flag`: 0 = normal, 1 = worth a look, 2 = suspicious.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct InspectRow {
-    pub cells: Vec<String>,
+    pub title: String,
+    pub sub: String,
+    /// ANGEL's read of it, in a few words.
+    pub status: String,
+    /// The filter chip it belongs to ("Services", "Running now" ...).
+    pub group: String,
     pub flag: u8,
+    /// (label, value) lines shown when the row is opened.
+    pub details: Vec<(String, String)>,
+    /// The file behind it (Show in folder / Copy path).
+    pub path: Option<String>,
+    /// script sessions: the app that started it
+    #[serde(default)]
+    pub app: Option<RowApp>,
 }
 
-/// A watcher's whole domain as a titled table (ports open, remote-desktop state, token stores …).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+/// The app behind a script session: its name, the file its icon comes from, and why the session runs.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct RowApp {
+    pub name: String,
+    pub icon: Option<String>,
+    pub why: String,
+    /// "4 min" / "14:02:11"
+    pub when: String,
+}
+
+/// A watcher's whole domain as a list (ports open, remote-desktop state, what starts by itself ...).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct Inspection {
     pub topic: String,
-    pub title: String,
     pub summary: String,
-    pub columns: Vec<String>,
     pub rows: Vec<InspectRow>,
+    pub deep: bool,
+    /// still being read; `rows` is the previous result (or empty)
+    pub running: bool,
+    /// what the deep scan looks at now
+    pub now: String,
+    /// local time it was taken, and how long it took
+    pub taken: String,
+    pub took_ms: u64,
+}
+
+/// One script host that started, and why ANGEL alerted or stayed quiet.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct ScriptEvent {
+    pub time: String,
+    pub program: String,
+    pub pid: u32,
+    pub cmd: String,
+    /// the readable text of an encoded command
+    pub decoded: Option<String>,
+    /// who started it, oldest first: explorer.exe, claude.exe, pwsh.exe
+    pub tree: Vec<String>,
+    /// 0 = nothing special, 1 = explained (hidden / encoded, but known launcher and harmless text), 2 = alerted
+    pub verdict: u8,
+    pub why: String,
+    /// the app behind it, its file, and why it ran
+    #[serde(default)]
+    pub app: String,
+    #[serde(default)]
+    pub app_path: Option<String>,
+    #[serde(default)]
+    pub reason: String,
+    /// the real command inside a wrapper's setup text
+    #[serde(default)]
+    pub inner: Option<String>,
 }
 
 /// Event pipe: engine -> UI (stream).

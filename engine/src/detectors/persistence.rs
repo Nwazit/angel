@@ -335,6 +335,45 @@ fn clip(s: &str, n: usize) -> String {
 
 const STICKY: &[&str] = &["sethc.exe", "utilman.exe", "osk.exe", "magnify.exe", "narrator.exe", "displayswitch.exe", "atbroker.exe"];
 
+/// Why an ordinary entry (sign-in, startup, service, driver, task) is suspicious: (critical?, reasons).
+pub fn reasons(e: &Entry, exists: bool, trusted: bool) -> (bool, Vec<String>) {
+    let tname = win::file_name(&e.target);
+    let (mut crit, mut r) = if e.kind == Kind::Startup && !e.target.to_ascii_lowercase().ends_with(".exe") && e.target == e.cmd.split(" [").next().unwrap_or("") {
+        // a script / document dropped straight into the Startup folder
+        let mut r = vec![];
+        let mut crit = false;
+        if let Ok(body) = std::fs::read(&e.target) {
+            let t = String::from_utf8_lossy(&body[..body.len().min(65536)]).to_string();
+            for line in t.lines() {
+                if let Some((c, why)) = detect::script_risk(line.trim()) {
+                    crit |= c;
+                    r.extend(why.into_iter().map(String::from));
+                }
+            }
+        }
+        let ext = tname.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        if ["bat", "cmd", "vbs", "vbe", "js", "jse", "wsf", "ps1", "hta", "scr", "com", "pif"].contains(&ext.as_str()) {
+            r.insert(0, format!("a .{ext} script runs at every sign-in"));
+        }
+        r.dedup();
+        (crit, r)
+    } else {
+        let (c, mut r) = detect::autostart_reasons(&e.cmd, &e.target, exists, trusted);
+        if e.kind == Kind::Startup {
+            // the Startup folder itself is in AppData: only judge where the target lives
+            r.retain(|x| !(x.contains("AppData") && e.target.to_ascii_lowercase().contains(r"\start menu\programs\startup")));
+        }
+        (c, r)
+    };
+    if e.kind == Kind::Task && e.hidden && !r.is_empty() {
+        r.push("the task is marked HIDDEN".into());
+    }
+    if e.kind == Kind::Driver && !trusted && exists {
+        crit = true; // unsigned kernel driver
+    }
+    (crit, r)
+}
+
 /// Judge an entry: None = quiet.
 pub fn judge(e: &Entry, changed: bool) -> Option<Alert> {
     let exists = !e.target.is_empty() && Path::new(&e.target).exists();
@@ -365,39 +404,7 @@ pub fn judge(e: &Entry, changed: bool) -> Option<Alert> {
         Kind::HiddenTask => (Severity::Critical, format!("Hidden scheduled task: {}", e.name), vec!["Its security entry (SD) was deleted, so Task Scheduler and schtasks no longer show it. Malware (Tarrask) does exactly this.".into()]),
         _ => {
             let trusted = exists && win::signature(&e.target).trusted(&e.target);
-            let (mut crit, mut r) = if e.kind == Kind::Startup && !e.target.to_ascii_lowercase().ends_with(".exe") && e.target == e.cmd.split(" [").next().unwrap_or("") {
-                // a script / document dropped straight into the Startup folder
-                let mut r = vec![];
-                let mut crit = false;
-                if let Ok(body) = std::fs::read(&e.target) {
-                    let t = String::from_utf8_lossy(&body[..body.len().min(65536)]).to_string();
-                    for line in t.lines() {
-                        if let Some((c, why)) = detect::script_risk(line.trim()) {
-                            crit |= c;
-                            r.extend(why.into_iter().map(String::from));
-                        }
-                    }
-                }
-                let ext = tname.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-                if ["bat", "cmd", "vbs", "vbe", "js", "jse", "wsf", "ps1", "hta", "scr", "com", "pif"].contains(&ext.as_str()) {
-                    r.insert(0, format!("a .{ext} script runs at every sign-in"));
-                }
-                r.dedup();
-                (crit, r)
-            } else {
-                let (c, mut r) = detect::autostart_reasons(&e.cmd, &e.target, exists, trusted);
-                if e.kind == Kind::Startup {
-                    // the Startup folder itself is in AppData: only judge where the target lives
-                    r.retain(|x| !(x.contains("AppData") && e.target.to_ascii_lowercase().contains(r"\start menu\programs\startup")));
-                }
-                (c, r)
-            };
-            if e.kind == Kind::Task && e.hidden && !r.is_empty() {
-                r.push("the task is marked HIDDEN".into());
-            }
-            if e.kind == Kind::Driver && !trusted && exists {
-                crit = true; // unsigned kernel driver
-            }
+            let (crit, r) = reasons(e, exists, trusted);
             let sev = if crit {
                 Severity::Critical
             } else if !r.is_empty() {

@@ -49,6 +49,8 @@ pub enum Hit {
     Open,
     Inspect,
     Dismiss,
+    Mute,
+    Minimize,
 }
 
 /// Button text for an alert's "look at it yourself" target.
@@ -286,6 +288,8 @@ pub struct View<'a> {
     pub count: usize,
     pub hover: Option<Hit>,
     pub copied: bool,
+    /// the alert chime is currently OFF (draw the mute glyph lit)
+    pub muted: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -394,18 +398,37 @@ pub fn build(f: &Fonts, v: &View, w: usize, h: usize, s: f32) -> Base {
     let centre = |wd: f32| (pad + (cw - wd) / 2.0).max(pad);
     let mut y = 8.0 * s;
 
-    // ---- top line: ANGEL ............ < 1 / 2 >   X
+    // ---- top line: ANGEL ............ [mute] [min] < 1 / 2 >   X
     draw(&mut white, &f.bold, 19.5 * s, pad, y - 3.0 * s, "ANGEL");
     let xs = 9.0 * s; // small (owner)
     let (x1, y1) = (right - xs, y + 4.0 * s);
     line(&mut dim, x1, y1, x1 + xs, y1 + xs, 1.2 * s);
     line(&mut dim, x1 + xs, y1, x1, y1 + xs, 1.2 * s);
     hits.push((Hit::Close, [x1 - 8.0 * s, y - 4.0 * s, right + 8.0 * s, y + 24.0 * s]));
+
+    // Right-to-left cluster next to the X: [minimize] [mute] [< n/m >]. Short text glyphs so no
+    // icon font is needed:  mute on -> "<))" (chime plays); mute off -> "<x" (silenced, drawn red);
+    // minimize -> "_" (keep alerts in the tray, no pop-up window).
+    let gs = cell(&f.monob, 0.0150 * cw);
+    let mut rx = x1 - 16.0 * s; // left edge of the X area; walk leftwards from here
+
+    let min_txt = "_";
+    let mw2 = width(&f.monob, gs, min_txt);
+    rx -= mw2;
+    draw(if v.hover == Some(Hit::Minimize) { &mut red } else { &mut dim }, &f.monob, gs, rx, y + 1.0 * s, min_txt);
+    hits.push((Hit::Minimize, [rx - 6.0 * s, y - 4.0 * s, rx + mw2 + 6.0 * s, y + 24.0 * s]));
+
+    let mute_txt = if v.muted { "<x" } else { "<))" };
+    let mw = width(&f.monob, gs, mute_txt);
+    rx -= 12.0 * s + mw;
+    draw(if v.muted || v.hover == Some(Hit::Mute) { &mut red } else { &mut dim }, &f.monob, gs, rx, y + 1.0 * s, mute_txt);
+    hits.push((Hit::Mute, [rx - 6.0 * s, y - 4.0 * s, rx + mw + 6.0 * s, y + 24.0 * s]));
+
     if v.count > 1 {
         let txt = format!("< {} / {} >", v.index + 1, v.count);
         let ts = cell(&f.mono, 0.0145 * cw); // small (owner)
         let tw = width(&f.mono, ts, &txt);
-        let tx = x1 - 16.0 * s - tw;
+        let tx = rx - 14.0 * s - tw;
         draw(&mut dim, &f.mono, ts, tx, y + 2.0 * s, &txt);
         let ch = width(&f.mono, ts, "<");
         hits.push((Hit::Prev, [tx - 8.0 * s, y - 4.0 * s, tx + ch + 8.0 * s, y + 24.0 * s]));
@@ -516,6 +539,45 @@ pub fn build(f: &Fonts, v: &View, w: usize, h: usize, s: f32) -> Base {
 
 /// Colour the masks (reference palette) and build the soft readability shadow.
 #[allow(clippy::too_many_arguments)]
+/// The minimised alert: one small line in the top-right corner of the window ("ANGEL  3 ALERTS  [ SHOW ]").
+/// `right` = the last pixel column that is on the screen. Returns the picture and the chip's box.
+pub fn build_mini(f: &Fonts, count: usize, right: f32, w: usize, h: usize, s: f32) -> (Base, [f32; 4]) {
+    let m = || Mask::new(w, h);
+    let (mut white, mut dim, mut red) = (m(), m(), m());
+    let (t, gap, padx) = (17.0 * s, 11.0 * s, 14.0 * s);
+    let n = if count > 99 { "99+".to_string() } else { count.to_string() };
+    let n = format!("{n} ALERT{}", if count == 1 { "" } else { "S" });
+    let show = "[ SHOW ]";
+    let (wa, wn, ws) = (width(&f.bold, t, "ANGEL"), width(&f.monob, t, &n), width(&f.mono, t, show));
+    let x1 = right.min(w as f32) - 4.0 * s;
+    let x0 = (x1 - wa - wn - ws - 2.0 * gap - 2.0 * padx).max(0.0);
+    let (y0, y1) = (4.0 * s, 40.0 * s);
+    let y = (y0 + y1) / 2.0 - t * 0.6;
+    draw(&mut white, &f.bold, t, x0 + padx, y, "ANGEL");
+    draw(&mut red, &f.monob, t, x0 + padx + wa + gap, y, &n);
+    draw(&mut dim, &f.mono, t, x0 + padx + wa + gap + wn + gap, y, show);
+    (finish(w, h, m(), white, dim, m(), red, vec![]), [x0, y0, x1, y1])
+}
+
+/// Put the chip's dark pill behind its text: readable on any wallpaper and clickable everywhere.
+pub fn pill(px: &mut [u8], w: usize, r: [f32; 4]) {
+    let rad = (r[3] - r[1]) / 2.0;
+    for y in r[1] as usize..r[3] as usize {
+        for x in r[0] as usize..(r[2] as usize).min(w) {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let cx = fx.clamp(r[0] + rad, r[2] - rad);
+            let cov = (rad + 0.5 - ((fx - cx).powi(2) + (fy - r[1] - rad).powi(2)).sqrt()).clamp(0.0, 1.0) * 0.9;
+            let p = &mut px[(y * w + x) * 4..][..4];
+            // premultiplied "text over pill"
+            let k = 1.0 - p[3] as f32 / 255.0;
+            for (c, base) in p[..3].iter_mut().zip([16.0, 14.0, 18.0]) {
+                *c = (*c as f32 + base * cov * k).min(255.0) as u8;
+            }
+            p[3] = (p[3] as f32 + 255.0 * cov * k).min(255.0) as u8;
+        }
+    }
+}
+
 fn finish(w: usize, h: usize, title: Mask, white: Mask, dim: Mask, label: Mask, red: Mask, hits: Vec<(Hit, [f32; 4])>) -> Base {
     let n = w * h;
     let s = (w as f32 / 480.0).max(1.0);

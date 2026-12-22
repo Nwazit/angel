@@ -22,6 +22,7 @@ pub struct Ctx {
 pub fn base_interval(key: &str) -> Option<Duration> {
     match key {
         "ports" => Some(Duration::from_secs(4)),
+        "browser_debug" => Some(Duration::from_secs(1)),
         "remote_desktop" => Some(Duration::from_secs(2)),
         "persistence" => Some(Duration::from_secs(15)),
         "accounts" => Some(Duration::from_secs(10)),
@@ -113,6 +114,7 @@ fn registry() -> HashMap<&'static str, RunFn> {
     m.insert("extensions", crate::detectors::extensions::run);
     m.insert("wallet_files", crate::detectors::stores::run_wallets);
     m.insert("tokens", crate::detectors::stores::run_tokens);
+    m.insert("browser_debug", crate::detectors::cdp::run);
     m.insert("dns_proxy", crate::detectors::dns::run);
     m.insert("network", crate::detectors::netwatch::run);
     m.insert("updates", crate::detectors::updates::run);

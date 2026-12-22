@@ -281,6 +281,54 @@ fn word(l: &str, w: &str) -> bool {
     false
 }
 
+fn enc_flag(t: &str) -> bool {
+    matches!(t, "-e" | "-ec" | "-en" | "-enc" | "/enc" | "-encodedcommand" | "-encoded") || (t.starts_with("-enc") && t.len() <= 16)
+}
+
+fn base64(s: &str) -> Option<Vec<u8>> {
+    let mut out = vec![];
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6 | v as u32) & 0xFF_FFFF;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// The real text behind an encoded PowerShell command. None = not encoded, or unreadable.
+pub fn decode_encoded(cmd: &str) -> Option<String> {
+    let mut it = cmd.split_whitespace();
+    it.by_ref().find(|t| enc_flag(&t.to_ascii_lowercase()))?;
+    let b = base64(it.next()?.trim_matches(['"', '\'']))?;
+    if b.is_empty() || b.len() % 2 != 0 {
+        return None;
+    }
+    let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    String::from_utf16(&w).ok()
+}
+
+/// What is dangerous in the TEXT of a PowerShell script (after decoding). Empty = nothing.
+pub fn script_text_risk(text: &str) -> Vec<&'static str> {
+    let mut r = script_risk(&format!("powershell -c {text}")).map(|x| x.1).unwrap_or_default();
+    let l = text.to_ascii_lowercase();
+    if l.contains("sockets.tcpclient") && l.contains("getstream") {
+        r.push("opens a raw network stream (remote shell)");
+    }
+    r
+}
+
 /// What is dangerous in a command line (hidden / encoded / download-and-run ...). None = nothing.
 /// Returns (critical?, reasons).
 pub fn script_risk(cmd: &str) -> Option<(bool, Vec<&'static str>)> {
@@ -293,7 +341,7 @@ pub fn script_risk(cmd: &str) -> Option<(bool, Vec<&'static str>)> {
     let mut crit = false;
     match exe.as_str() {
         "powershell" | "pwsh" => {
-            let enc = toks.iter().any(|t| matches!(*t, "-e" | "-ec" | "-en" | "-enc" | "/enc" | "-encodedcommand" | "-encoded") || (t.starts_with("-enc") && t.len() <= 16));
+            let enc = toks.iter().any(|t| enc_flag(t));
             let hidden = has("-w hidden") || has("-windowstyle hidden") || has("-win hidden") || has("-window hidden") || has("-w 1 ") || has("-windowstyle 1");
             let download = ["downloadstring", "downloadfile", "downloaddata", "invoke-webrequest", "net.webclient", "start-bitstransfer", "invoke-restmethod"].iter().any(|k| l.contains(*k))
                 || ["iwr", "irm", "wget", "curl"].iter().any(|k| word(&l, k));
@@ -539,6 +587,17 @@ mod tests {
         assert!(script_risk(r"wscript.exe C:\Users\a\AppData\Local\Temp\x.vbs").is_some());
         assert!(script_risk(r"rundll32.exe C:\Users\a\AppData\Roaming\x.dll,Start").is_some());
         assert!(script_risk(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -w hidden -enc AAAA").unwrap().0);
+    }
+
+    #[test]
+    fn encoded_commands_are_read() {
+        // "whoami", UTF-16LE base64
+        assert_eq!(decode_encoded("pwsh -NoProfile -EncodedCommand dwBoAG8AYQBtAGkA").as_deref(), Some("whoami"));
+        assert_eq!(decode_encoded("pwsh -NoProfile -enc \"dwBoAG8AYQBtAGkA\"").as_deref(), Some("whoami"));
+        assert_eq!(decode_encoded("powershell -File a.ps1"), None);
+        assert_eq!(decode_encoded("powershell -enc not*base64"), None);
+        assert!(script_text_risk("Get-ChildItem C:\\ | Out-Null").is_empty());
+        assert!(!script_text_risk("Add-MpPreference -ExclusionPath C:\\").is_empty());
     }
 
     #[test]

@@ -7,6 +7,10 @@ edition.workspace = true
 name = "angel-ui"
 path = "src/main.rs"
 
+[features]
+# tests only, never in a release: reads clicks from the file in ANGEL_UITEST
+uitest = []
+
 [dependencies]
 angel_core = { path = "../core" }
 serde.workspace = true

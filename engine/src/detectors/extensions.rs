@@ -20,7 +20,7 @@ const CHROMIUM: &[(&str, &str)] = &[
 ];
 
 /// Permissions that let an add-on read or change everything you do in the browser.
-const STRONG: &[&str] = &["nativeMessaging", "debugger", "proxy", "cookies", "webRequestBlocking", "clipboardRead", "management", "declarativeNetRequestWithHostAccess", "scripting"];
+pub const STRONG: &[&str] = &["nativeMessaging", "debugger", "proxy", "cookies", "webRequestBlocking", "clipboardRead", "management", "declarativeNetRequestWithHostAccess", "scripting"];
 
 #[derive(Clone)]
 pub struct Ext {

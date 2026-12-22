@@ -10,7 +10,7 @@ use angel_core::chain::Chain;
 use angel_core::config::{Config, Problem};
 use angel_core::gate::{AuthResult, Gate, GateError, Policy};
 use angel_core::pipe::{self, Server};
-use angel_core::proto::{Event, ModuleState, Request, Response, Status, MAX_LINE};
+use angel_core::proto::{Event, ModuleState, Request, Response, ScriptEvent, Status, MAX_LINE};
 use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
 use std::os::windows::io::AsRawHandle;
@@ -94,6 +94,12 @@ pub struct Shared {
     pub checking: AtomicBool,
     /// When the last update check finished (for "checked N ago").
     pub last_check: Mutex<Option<Instant>>,
+    /// The latest script starts with ANGEL's decision (the event-tree page).
+    pub scripts: Mutex<VecDeque<ScriptEvent>>,
+    /// Who started each running script session, written down when it began.
+    pub origins: Mutex<crate::detectors::starter::Origins>,
+    /// The per-watcher pages (live and deep), read in the background.
+    pub views: crate::inspect::Views,
 }
 
 const QUEUE_MAX: usize = 1000;
@@ -120,7 +126,50 @@ fn load_or_make_key(data: &std::path::Path, marker: Option<&PathBuf>) -> std::io
     Ok((k.to_vec(), alert))
 }
 
+const SCRIPTS_MAX: usize = 400;
+
+fn load_scripts(data: &std::path::Path) -> VecDeque<ScriptEvent> {
+    let text = std::fs::read(data.join("scripts.jsonl")).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+    let mut v: Vec<ScriptEvent> = text.lines().rev().take(SCRIPTS_MAX).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    v.reverse();
+    v.into()
+}
+
+/// Does this alert belong to the watcher `topic`?
+fn of_topic(a: &Alert, topic: &str) -> bool {
+    // both watchers raise TOKEN THEFT; the browser-door one always names the debug door / port
+    let door = a.category == Category::TokenTheft && a.headline.contains("debug ");
+    match topic {
+        "browser_debug" => door,
+        "tokens" => a.category == Category::TokenTheft && !door,
+        t => a.category.module() == Some(t),
+    }
+}
+
 impl Shared {
+    /// Remember one script start. Plain ones stay in memory only (command lines can hold private
+    /// things); the hidden / encoded ones are also kept in a small file.
+    pub fn note_script(&self, e: ScriptEvent) {
+        let mut q = self.scripts.lock().unwrap_or_else(|e| e.into_inner());
+        if e.verdict > 0 {
+            use std::io::Write;
+            let p = self.opts.data.join("scripts.jsonl");
+            if std::fs::metadata(&p).map(|m| m.len() > 1_500_000).unwrap_or(false) {
+                let keep: Vec<String> = q.iter().filter(|x| x.verdict > 0).filter_map(|x| serde_json::to_string(x).ok()).collect();
+                let _ = angel_core::write_atomic(&p, (keep.join("\n") + "\n").as_bytes());
+            }
+            if let (Ok(mut f), Ok(l)) = (std::fs::OpenOptions::new().create(true).append(true).open(&p), serde_json::to_string(&e)) {
+                let _ = writeln!(f, "{l}");
+            }
+        }
+        if q.len() >= SCRIPTS_MAX {
+            // the plain ones make room first
+            let i = q.iter().position(|x| x.verdict == 0).unwrap_or(0);
+            q.remove(i);
+        }
+        q.push_back(e);
+    }
+
     pub fn new(opts: Opts) -> std::io::Result<Arc<Shared>> {
         std::fs::create_dir_all(&opts.data)?;
         let (key, key_alert) = load_or_make_key(&opts.data, opts.install_marker.as_ref())?;
@@ -129,6 +178,8 @@ impl Shared {
         let (cfg, cfg_problem) = Config::load(&cfg_path, &key);
         let gate = Gate::load(&opts.data.join("auth.json"), &key, opts.policy.clone());
         let manager = Manager::new();
+        let old_scripts = load_scripts(&opts.data);
+        let origins = crate::detectors::starter::Origins::load(&opts.data);
         let sh = Arc::new(Shared {
             opts,
             key,
@@ -155,6 +206,9 @@ impl Shared {
             installing: AtomicBool::new(false),
             checking: AtomicBool::new(false),
             last_check: Mutex::new(None),
+            scripts: Mutex::new(old_scripts),
+            origins: Mutex::new(origins),
+            views: Default::default(),
         });
         if let Some(a) = key_alert {
             sh.emit(a);
@@ -273,6 +327,10 @@ impl Shared {
 
     /// The newest alerts of the signed log, newest first.
     pub fn history(&self, limit: usize) -> Vec<Alert> {
+        self.history_of(limit, |_| true)
+    }
+
+    fn history_of(&self, limit: usize, want: impl Fn(&Alert) -> bool) -> Vec<Alert> {
         let path = self.chain.lock().unwrap_or_else(|e| e.into_inner()).path().to_path_buf();
         let Ok(bytes) = std::fs::read(&path) else { return vec![] };
         let text = String::from_utf8_lossy(&bytes);
@@ -280,6 +338,7 @@ impl Shared {
             .rev()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .filter_map(|v| v.get("alert").cloned().and_then(|a| serde_json::from_value::<Alert>(a).ok()))
+            .filter(|a| want(a))
             .take(limit)
             .collect()
     }
@@ -481,7 +540,19 @@ impl Shared {
                 if !self.token_ok(&token) {
                     return Response::NeedAuth;
                 }
-                Response::Inspection(crate::inspect::build(self, &topic))
+                Response::Inspection(crate::inspect::live(self, &topic))
+            }
+            Request::DeepInspect { token, topic, start } => {
+                if !self.token_ok(&token) {
+                    return Response::NeedAuth;
+                }
+                Response::Inspection(crate::inspect::deep(self, &topic, start))
+            }
+            Request::TopicHistory { token, topic, limit } => {
+                if !self.token_ok(&token) {
+                    return Response::NeedAuth;
+                }
+                Response::Alerts(self.history_of(limit.clamp(1, 5000) as usize, |a| of_topic(a, &topic)))
             }
             Request::StartInstall { token } => {
                 if !self.token_ok(&token) {
