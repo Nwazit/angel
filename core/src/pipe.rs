@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{BufRead, Read, Write};
 use std::os::windows::io::{FromRawHandle, AsRawHandle};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{GetLastError, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{GetLastError, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
@@ -31,6 +31,11 @@ pub fn pipe_path(name: &str) -> String {
 /// read + write DATA only (0x12018b, no FILE_CREATE_PIPE_INSTANCE), so a user-level program cannot add a fake
 /// instance of ANGEL's pipe to catch the UI's messages.
 pub const SDDL_SERVICE: &str = "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12018b;;;IU)";
+
+/// What a client asks for when it opens a pipe: exactly what SDDL_SERVICE gives a signed-in user, no more.
+/// GENERIC_WRITE also asks for "create another instance", which only administrators have: Windows then
+/// refuses the whole open, and the app could reach the guard only on a PC where it runs as administrator.
+const CLIENT_ACCESS: u32 = 0x12018b;
 
 pub struct Server {
     name: Vec<u16>,
@@ -100,7 +105,7 @@ pub fn connect(name: &str, wait_ms: u32) -> windows::core::Result<File> {
         let r = unsafe {
             CreateFileW(
                 PCWSTR(w.as_ptr()),
-                GENERIC_READ.0 | GENERIC_WRITE.0,
+                CLIENT_ACCESS,
                 FILE_SHARE_NONE,
                 None,
                 OPEN_EXISTING,
@@ -247,6 +252,71 @@ mod tests {
         assert_eq!(t.join().unwrap(), b"\"back\"");
         drop(s);
         drop(srv);
+    }
+
+    /// Runs `f` as the normal desktop app runs on a normal PC: same person, but WITHOUT administrator rights.
+    fn as_normal_user<T>(f: impl FnOnce() -> T) -> T {
+        use windows::Win32::Security::{CreateRestrictedToken, ImpersonateLoggedOnUser, RevertToSelf, LUA_TOKEN, TOKEN_ALL_ACCESS};
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        unsafe {
+            let (mut full, mut lua) = (HANDLE::default(), HANDLE::default());
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut full).unwrap();
+            CreateRestrictedToken(full, LUA_TOKEN, None, None, None, &mut lua).unwrap();
+            ImpersonateLoggedOnUser(lua).unwrap();
+            let r = f();
+            RevertToSelf().unwrap();
+            r
+        }
+    }
+
+    /// 0.3.11 and older: the app asked for more than the service pipe gives a normal user, so it only
+    /// worked as administrator and said "Not answering" on every PC with Windows' Yes/No window on.
+    #[test]
+    fn a_normal_user_reaches_the_service_pipe() {
+        let name = format!("angel-test-user-{}", std::process::id());
+        let mut srv = Server::new(&name, Some(SDDL_SERVICE), 4).unwrap();
+        let n2 = name.clone();
+        let t = std::thread::spawn(move || {
+            as_normal_user(|| {
+                let mut f = connect(&n2, 500).map_err(|e| e.to_string())?;
+                write_json(&mut f, &"hello").map_err(|e| e.to_string())?;
+                read_line(&mut BufReader::new(f), 100).map_err(|e| format!("{e:?}"))
+            })
+        });
+        let n3 = name.clone();
+        let give_up = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let _ = connect(&n3, 100); // releases accept() if the user never got in
+        });
+        let mut s = srv.accept().unwrap();
+        let mut rd = BufReader::new(s.try_clone().unwrap());
+        let got = read_line(&mut rd, 100);
+        let _ = write_json(&mut s, &"back");
+        drop(rd);
+        drop(s);
+        assert_eq!(t.join().unwrap(), Ok(b"\"back\"".to_vec()));
+        assert_eq!(got.unwrap(), b"\"hello\"");
+        let _ = give_up;
+    }
+
+    /// ...and still cannot add a fake instance of ANGEL's pipe to catch the app's messages.
+    #[test]
+    fn a_normal_user_cannot_fake_the_service_pipe() {
+        let name = format!("angel-test-fake-{}", std::process::id());
+        let mut srv = Server::new(&name, Some(SDDL_SERVICE), 4).unwrap();
+        let n2 = name.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let refused = as_normal_user(|| {
+                let mut fake = Server::new(&n2, None, 4).unwrap();
+                fake.first = false; // join the existing name instead of claiming it
+                fake.accept().is_err()
+            });
+            let _ = connect(&n2, 500);
+            refused
+        });
+        let _ = srv.accept();
+        assert!(t.join().unwrap(), "a normal user must not be able to add an instance");
     }
 
     #[test]

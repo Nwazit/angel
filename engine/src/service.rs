@@ -444,6 +444,15 @@ pub fn install(a: InstallArgs) -> Result<(), String> {
     let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).map_err(we("open service manager"))?;
     let svc = mgr.open_service(SERVICE_NAME, ServiceAccess::START).map_err(we("open service"))?;
     svc.start::<&str>(&[]).map_err(we("start service"))?;
+    // say "running" only when the guard really answers
+    let t0 = Instant::now();
+    while angel_core::pipe::request("angel-control", &angel_core::proto::Request::Status).is_err() {
+        if t0.elapsed() > Duration::from_secs(60) {
+            let why = std::fs::read_to_string(data.join("service-error.txt")).unwrap_or_default();
+            return Err(format!("the files are installed but the guard does not answer. An antivirus may be blocking angel-engine.exe. {why}"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
     Ok(())
 }
 
