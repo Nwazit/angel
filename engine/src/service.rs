@@ -37,6 +37,11 @@ fn marker() -> PathBuf {
     install_dir().join("angel.installed")
 }
 
+/// TEMPORARY (owner 2026-12-18): no owner gate - ANGEL opens, stops and is removed with no password.
+/// The engine says so in its status (open=true) and every screen follows it. Set to false for the
+/// final version to bring the password back.
+pub const OPEN: bool = true;
+
 pub fn service_opts() -> Opts {
     Opts {
         data: data_dir(),
@@ -46,10 +51,7 @@ pub fn service_opts() -> Opts {
         ui_path: Some(install_dir().join("angel-ui.exe")),
         test_hooks: false,
         install_marker: Some(marker()),
-        // TEMPORARY (owner 2026-12-18): no owner gate - the app opens with no password. The engine
-        // advertises open=true in its status so the UI drops the password screen. Set back to false
-        // for the final version to restore the password gate.
-        open: true,
+        open: OPEN,
     }
 }
 
@@ -340,6 +342,44 @@ pub struct InstallArgs {
     pub password: String,
 }
 
+/// ANGEL is already here and the setup was run again (repair / newer version). An engine without a gate
+/// is asked to remove itself, exactly like "Remove ANGEL", and the install goes on; its history stays.
+/// An ANGEL that has a password is never touched from here: only its owner can remove it.
+fn replace_open_install() -> Result<(), String> {
+    use angel_core::pipe::request;
+    use angel_core::proto::{Request, Response};
+    println!("ANGEL is already installed. Replacing it (its history is kept)...");
+    let t0 = Instant::now();
+    loop {
+        match request("angel-control", &Request::Status) {
+            Ok(Response::Status(s)) if s.open => break,
+            Ok(Response::Status(_)) => return Err("an ANGEL with a password is already installed. Remove it first with its own password (Start menu > Remove ANGEL), then run this again".into()),
+            _ if t0.elapsed() > Duration::from_secs(20) => return Err("ANGEL is already installed but does not answer. Restart the PC and run this again".into()),
+            _ => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+    match request("angel-control", &Request::Shutdown { token: "open".into(), uninstall: true, recovery_key: String::new() })? {
+        Response::Ok => {}
+        r => return Err(format!("the installed ANGEL refused to be replaced: {r:?}")),
+    }
+    let t0 = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let gone = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+            .map(|m| m.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS).is_err())
+            .unwrap_or(false);
+        if gone {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(40) {
+            return Err("the old ANGEL is still closing. Restart the PC and run this again".into());
+        }
+    }
+    // the old tray would keep the new one from starting
+    let _ = run_quiet("taskkill.exe", &["/F", "/IM", "angel-ui.exe"]);
+    Ok(())
+}
+
 /// Install: copy files, owner password + recovery key, lock folders, service + watchdog, start.
 pub fn install(a: InstallArgs) -> Result<(), String> {
     if !is_admin() {
@@ -347,7 +387,8 @@ pub fn install(a: InstallArgs) -> Result<(), String> {
     }
     if let Ok(m) = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT) {
         if m.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS).is_ok() {
-            return Err("ANGEL is already installed".into());
+            drop(m);
+            replace_open_install()?;
         }
     }
     let src = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -427,7 +468,7 @@ fn add_to_windows(inst: &Path) {
         "$w=New-Object -ComObject WScript.Shell;\
          $s=$w.CreateShortcut('{a}');$s.TargetPath='{ui}';$s.Arguments='panel';$s.IconLocation='{ui},0';$s.Description='ANGEL settings';$s.Save();\
          $s=$w.CreateShortcut('{c}');$s.TargetPath='{ui}';$s.Arguments='panel';$s.IconLocation='{ui},0';$s.Description='ANGEL settings';$s.Save();\
-         $s=$w.CreateShortcut('{b}');$s.TargetPath='{eng}';$s.Arguments='uninstall --pause';$s.IconLocation='{ui},0';$s.Description='Remove ANGEL (password + recovery key)';$s.Save()",
+         $s=$w.CreateShortcut('{b}');$s.TargetPath='{eng}';$s.Arguments='uninstall --pause';$s.IconLocation='{ui},0';$s.Description='Remove ANGEL';$s.Save()",
         a = sm.join("ANGEL.lnk").display(),
         b = sm.join("Remove ANGEL.lnk").display(),
         c = desk.join("ANGEL.lnk").display(),

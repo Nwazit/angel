@@ -152,6 +152,11 @@ fn light_style(ctx: &egui::Context) {
     ctx.set_global_style(style);
 }
 
+/// Has the engine itself said that it is protected by a password? Unknown or down = no.
+fn needs_password(status: &Option<Result<Status, String>>) -> bool {
+    matches!(status, Some(Ok(s)) if !s.open)
+}
+
 enum Job {
     Auth,
     Set,
@@ -741,6 +746,23 @@ impl Panel {
         ui.put(field, egui::TextEdit::singleline(val).password(true).hint_text(RichText::new(hint).color(GRAY2).size(15.0)).frame(egui::Frame::NONE).margin(Vec2::ZERO).font(egui::FontId::proportional(15.0)).desired_width(field.width()));
     }
 
+    /// No answer from the engine yet: say so, and never ask for a password that may not exist.
+    fn waiting_for_engine(&self, ui: &mut egui::Ui) {
+        caption(ui, "ONE MOMENT");
+        let down = matches!(self.status, Some(Err(_)));
+        group(ui, |ui| {
+            value_row(ui, "Protection", if down { "Not answering" } else { "Starting…" }, if down { RED } else { GRAY });
+        });
+        footnote(
+            ui,
+            if down {
+                "ANGEL's guard is not answering yet. It normally comes back by itself within a minute, and this page opens on its own. If it does not, restart the PC or run the ANGEL setup again."
+            } else {
+                "Connecting to ANGEL's guard. This page opens on its own."
+            },
+        );
+    }
+
     fn unlock(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let busy = self.busy.is_some();
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1085,7 +1107,7 @@ impl Panel {
             }
         });
         if self.confirm_stop {
-            footnote(ui, "This stops your guard. You are already unlocked, so no password is asked again.");
+            footnote(ui, "This stops your guard until you start it again.");
             ui.add_space(8.0);
             if big_button(ui, "Stop ANGEL now", RED).clicked() && self.busy.is_none() {
                 self.send(Job::Stop, Request::Shutdown { token: tok.clone(), uninstall: false, recovery_key: String::new() }, ctx);
@@ -1200,7 +1222,10 @@ impl eframe::App for Panel {
                 egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 0, bottom: 18 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     match tok.clone() {
-                        None => self.unlock(ui, ctx),
+                        // a password is asked ONLY when the engine itself says it has one. Before it has
+                        // answered (first start, slow PC) or when it is down, nobody can unlock anything.
+                        None if needs_password(&self.status) => self.unlock(ui, ctx),
+                        None => self.waiting_for_engine(ui),
                         Some(t) => {
                             if let Some(a) = self.detail.clone() {
                                 self.detail_page(ui, ctx, &a);
@@ -2048,5 +2073,22 @@ impl Panel {
             }
         });
         footnote(ui, "These only SHOW you the item. ANGEL never deletes, blocks or quarantines anything.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_password_is_asked_only_when_the_engine_has_one() {
+        let st = |open: bool| -> Option<Result<Status, String>> {
+            let j = format!(r#"{{"version":"1","uptime_secs":0,"alerts_total":0,"ui_connected":true,"modules":[],"gate_ready":true,"open":{open}}}"#);
+            Some(Ok(serde_json::from_str(&j).unwrap()))
+        };
+        assert!(!needs_password(&None), "not answered yet");
+        assert!(!needs_password(&Some(Err("not reachable".into()))), "engine down");
+        assert!(!needs_password(&st(true)), "no-password build");
+        assert!(needs_password(&st(false)), "password build");
     }
 }

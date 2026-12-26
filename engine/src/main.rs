@@ -1,8 +1,8 @@
 //! angel-engine
 //!   service                       (started by Windows; never by hand)
-//!   install [--key-file PATH]     (admin) asks the owner password, prints + saves the recovery key
-//!   uninstall                     asks password + recovery key; ANGEL removes itself (the log is kept)
-//!   stop                          asks password + recovery key; owner stop (not reported as an attack)
+//!   install [--password PW]       (admin) installs, or repairs an ANGEL that has no password
+//!   uninstall                     ANGEL removes itself (the log is kept); asks a password only if ANGEL has one
+//!   stop                          owner stop (not reported as an attack); asks a password only if ANGEL has one
 //!   watchdog                      (scheduled task) restarts / restores ANGEL
 //!   console --data DIR --pipes NAME [--setup-password PW] [--fast-gate] [--ui-path EXE] [--test-hooks] [--marker FILE]
 //!                                 run in a terminal (tests / sandbox)
@@ -43,11 +43,19 @@ fn read_secret(prompt: &str) -> String {
     s.trim_end_matches(['\r', '\n']).to_string()
 }
 
-/// Stop / remove from the terminal: the owner password alone authorizes it (no recovery key).
-fn owner_request(make: impl Fn(String) -> Request) -> Result<(), String> {
+/// Stop / remove from the terminal. An engine without a gate is asked directly: its internal password
+/// was made up by the installer and nobody knows it. Otherwise the owner password authorizes it.
+fn owner_request(args: &[String], make: impl Fn(String) -> Request) -> Result<(), String> {
+    let ctl = format!("{}-control", arg_val(args, "--pipes").unwrap_or_else(|| "angel".into()));
+    if matches!(angel_core::pipe::request(&ctl, &Request::Status)?, Response::Status(s) if s.open) {
+        return match angel_core::pipe::request(&ctl, &make("open".into()))? {
+            Response::Ok => Ok(()),
+            r => Err(format!("{r:?}")),
+        };
+    }
     let pw = read_secret("ANGEL password: ");
-    match angel_core::pipe::request("angel-control", &Request::Auth { password: pw })? {
-        Response::AuthOk { token, .. } => match angel_core::pipe::request("angel-control", &make(token))? {
+    match angel_core::pipe::request(&ctl, &Request::Auth { password: pw })? {
+        Response::AuthOk { token, .. } => match angel_core::pipe::request(&ctl, &make(token))? {
             Response::Ok => Ok(()),
             Response::AuthDenied { .. } => Err("not allowed".into()),
             r => Err(format!("{r:?}")),
@@ -70,18 +78,27 @@ fn main() {
             // a plain terminal install still asks here
             let (p1, p2) = match arg_val(&args, "--password") {
                 Some(p) => (p.clone(), p),
+                // no gate in this build: nothing to choose, the internal password is never typed
+                None if service::OPEN => {
+                    let p = hex::encode(rand::random::<[u8; 16]>());
+                    (p.clone(), p)
+                }
                 None => (read_secret("Choose ANGEL password (10+ characters): "), read_secret("Type it again: ")),
             };
             if p1 != p2 {
                 Err("the two passwords are different".into())
             } else {
                 service::install(service::InstallArgs { password: p1 }).map(|()| {
-                    println!("\nANGEL is installed and running. Your password controls it - keep it safe (there is no recovery key).");
+                    if service::OPEN {
+                        println!("\nANGEL is installed and running. No password is needed.");
+                    } else {
+                        println!("\nANGEL is installed and running. Your password controls it - keep it safe (there is no recovery key).");
+                    }
                 })
             }
         }
-        "uninstall" => owner_request(|t| Request::Shutdown { token: t, uninstall: true, recovery_key: String::new() }).map(|_| println!("ANGEL is removing itself. Its log stays in {}", service::data_dir().display())),
-        "stop" => owner_request(|t| Request::Shutdown { token: t, uninstall: false, recovery_key: String::new() }).map(|_| println!("ANGEL stopped by its owner.")),
+        "uninstall" => owner_request(&args, |t| Request::Shutdown { token: t, uninstall: true, recovery_key: String::new() }).map(|_| println!("ANGEL is removing itself. Its log stays in {}", service::data_dir().display())),
+        "stop" => owner_request(&args, |t| Request::Shutdown { token: t, uninstall: false, recovery_key: String::new() }).map(|_| println!("ANGEL stopped by its owner.")),
         "console" => console(&args),
         _ => {
             eprintln!("usage: angel-engine install | uninstall | stop | console ... (see source header)");

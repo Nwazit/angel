@@ -193,6 +193,39 @@ fn the_password_alone_controls_and_stops_angel() {
     std::thread::sleep(Duration::from_millis(300));
 }
 
+/// "Remove ANGEL" / "stop" typed by a person who has no password to type (stdin is empty).
+fn cli(prefix: &str, cmd: &str) -> (bool, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_angel-engine")).args([cmd, "--pipes", prefix]).stdin(Stdio::null()).output().unwrap();
+    (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+}
+
+#[test]
+fn no_password_build_never_asks_for_one() {
+    // like the real installer: an internal password exists, but the engine runs with no gate
+    let data = tmp("nopw");
+    let prefix = format!("angel-it-nopw-{}", std::process::id());
+    let (child, rk) = start(&data, &prefix, true, &["--open"]);
+    let mut e = Eng { child, data, prefix, rk };
+    assert!(matches!(e.req(Request::Status), Response::Status(s) if s.open));
+    let (ok, out) = cli(&e.prefix, "stop");
+    assert!(ok, "{out}");
+    assert!(!out.to_lowercase().contains("password"), "a password was asked: {out}");
+    assert!(e.child.wait().unwrap().success());
+}
+
+#[test]
+fn password_build_still_asks_and_refuses() {
+    let mut e = Eng::new("haspw");
+    for cmd in ["stop", "uninstall"] {
+        let (ok, out) = cli(&e.prefix, cmd);
+        assert!(!ok, "{cmd} worked with no password: {out}");
+        assert!(out.contains("ANGEL password:"), "{out}");
+    }
+    // the word the open build uses is worth nothing here
+    assert_eq!(e.req(Request::Shutdown { token: "open".into(), uninstall: true, recovery_key: String::new() }), Response::NeedAuth);
+    assert!(e.child.try_wait().unwrap().is_none(), "ANGEL must still be running");
+}
+
 #[test]
 fn recovery_key_resets_a_forgotten_password() {
     let e = Eng::new("resetpw");

@@ -2,7 +2,7 @@
 //! angel-ui  tray  | popup | panel      [--pipes PREFIX] [--spool DIR]
 //! tray  : tiny always-running part in your session: tray icon, receives alerts from the engine, opens the pop-up
 //! popup : the red alert window (only lives while it shows something)
-//! panel : the owner control panel (password + recovery key, module switches)
+//! panel : the owner control panel (asks a password only when the engine says it has one)
 
 mod appicon;
 mod clipwatch;
